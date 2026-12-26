@@ -8,8 +8,11 @@ package db
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -21,12 +24,17 @@ const DatabaseURLEnv = "FOB_DATABASE_URL"
 var ErrNoDatabaseURL = errors.New("no database: set " + DatabaseURLEnv + " to a postgres:// URL")
 
 // Open returns a connection pool for databaseURL and checks that the server
-// answers.
+// answers. The URL needs sslmode=verify-full, or, for a server on this machine
+// only, sslmode=disable.
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	if databaseURL == "" {
 		return nil, ErrNoDatabaseURL
 	}
-	pool, err := pgxpool.New(ctx, databaseURL)
+	cfg, err := parseURL(databaseURL, DatabaseURLEnv)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -35,4 +43,39 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("reach database (check %s, and that Postgres is running): %w", DatabaseURLEnv, err)
 	}
 	return pool, nil
+}
+
+// parseURL parses a database URL and refuses one that could send the password
+// or the data to the wrong machine or in the clear. pgx's own default,
+// sslmode=prefer, falls back to no TLS when the other end says it has none.
+// from says where the URL came from; no error quotes the URL itself.
+func parseURL(databaseURL, from string) (*pgxpool.Config, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("%s does not hold a valid postgres:// URL: fix it", from)
+	}
+	verified, withTLS, without := true, false, false
+	check := func(host string, c *tls.Config) {
+		if strings.HasPrefix(host, "/") {
+			return // a Unix socket
+		}
+		withTLS, without = withTLS || c != nil, without || c == nil
+		verified = verified && (loopback(host) || c != nil && !c.InsecureSkipVerify && c.ServerName != "")
+	}
+	check(cfg.ConnConfig.Host, cfg.ConnConfig.TLSConfig)
+	for _, f := range cfg.ConnConfig.Fallbacks {
+		check(f.Host, f.TLSConfig)
+	}
+	if !verified {
+		return nil, fmt.Errorf("the database in %s is on another machine, so its URL must have sslmode=verify-full: set it, with sslrootcert if the certificate is from a private authority", from)
+	}
+	if withTLS && without {
+		return nil, fmt.Errorf("the URL in %s would fall back to no TLS: set sslmode=disable if a database on this machine has none, or else sslmode=verify-full", from)
+	}
+	return cfg, nil
+}
+
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

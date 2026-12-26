@@ -12,7 +12,8 @@ import (
 
 const databaseEnv = "  " + db.DatabaseURLEnv + `
       The postgres:// URL of the store's database. It is not a flag because it
-      can hold a password.`
+      can hold a password. It must have sslmode=verify-full, or sslmode=disable
+      for a database on this machine.`
 
 // withDatabase runs f with a pool on the database the environment names, and
 // turns its error into exit code 1.

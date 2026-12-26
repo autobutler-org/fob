@@ -18,10 +18,12 @@ back an old copy of rows that belong together.
 ## Set up
 
 ```sh
-export FOB_DATABASE_URL=postgres://...
+export FOB_DATABASE_URL='postgres://fob:...@db.example.com/fob?sslmode=verify-full'
 fob migrate
 fob keys init --root-key-file root.key
 ```
+
+The URL must have `sslmode=verify-full`. A database on the same machine can have `sslmode=disable` instead.
 
 **Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
 
