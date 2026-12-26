@@ -22,12 +22,14 @@ export FOB_SERVER=https://fob.example.com FOB_PROJECT=quark
 fob login --setup sam           # the first time, with the code an operator gave you
 fob login sam                   # after that; fob passwd changes the password
 
+fob init --from .env            # or fob init: writes fob.yaml, and stores the values on the server
 fob shape apply                 # registers the secrets that fob.yaml declares
 fob status                      # which secrets are set in which environments
 fob env create preview-482 --from dev --ttl 7d   # a temporary environment
 fob set db/dev                  # asks for the value, or reads it from standard input
 fob run -- npm start            # with the variables and files that fob.yaml declares
 eval "$(fob export)"            # or in the shell you are in, or an .envrc for direnv
+fob sync                        # writes .env and other files, for tools that need them
 fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
 fob history db/dev

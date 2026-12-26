@@ -303,7 +303,7 @@ func Build(m manifest.Manifest, env string, values Values, root fs.FS, lookup fu
 		f := m.Files[path]
 		content, ok, err := contentOf(f, values, root, received)
 		if err != nil {
-			return Delivery{}, fmt.Errorf("%s: %w", shown(path), err)
+			return Delivery{}, fmt.Errorf("%s: %w", Shown(path), err)
 		}
 		if !ok {
 			if f.Env != "" {
@@ -314,7 +314,7 @@ func Build(m manifest.Manifest, env string, values Values, root fs.FS, lookup fu
 		mode := uint64(0o600)
 		if f.Mode != "" {
 			if mode, err = strconv.ParseUint(f.Mode, 8, 32); err != nil {
-				return Delivery{}, fmt.Errorf("%s: mode: %w", shown(path), err)
+				return Delivery{}, fmt.Errorf("%s: mode: %w", Shown(path), err)
 			}
 		}
 		d.Files = append(d.Files, File{path, fs.FileMode(mode), redact.New(content), f.Env})
@@ -377,7 +377,7 @@ var placeholder = regexp.MustCompile(`\{\{\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 func fill(file string, text []byte, received map[string]redact.Value) ([]byte, error) {
 	var out bytes.Buffer
 	fail := func(at int, format string, args ...any) ([]byte, error) {
-		return nil, fmt.Errorf("%s:%d: %s", shown(file), 1+bytes.Count(text[:at], []byte("\n")), fmt.Sprintf(format, args...))
+		return nil, fmt.Errorf("%s:%d: %s", Shown(file), 1+bytes.Count(text[:at], []byte("\n")), fmt.Sprintf(format, args...))
 	}
 	done := 0
 	for _, found := range append(placeholder.FindAllSubmatchIndex(text, -1), []int{len(text), len(text), len(text), len(text)}) {

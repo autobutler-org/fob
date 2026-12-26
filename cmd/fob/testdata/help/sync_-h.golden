@@ -1,0 +1,37 @@
+$ fob sync -h
+exit 0
+--- stdout
+usage: fob sync [flags]
+
+Write the entries of files in the nearest fob.yaml, and its variables to the
+file that dotenv names, next to fob.yaml. Use it for tools that need a real
+file: 'fob run' needs none. Only you can read what it writes.
+
+A file whose entry is gone, or whose secret has no value any more, is deleted. A
+file that you changed is reported and stays. If one of the files may not be
+written, none is. In a git repo each has to be ignored by git.
+
+A protected environment is refused. A variable of your shell changes nothing
+here.
+
+Flags:
+  --adopt
+      replace files that fob did not write, or that were changed since
+  --clean
+      delete every file that fob wrote here; this needs no login
+  --dry-run
+      say what would be done, and do nothing
+  --env ENVIRONMENT
+      the environment; without it, the one in FOB_ENV or default_env
+
+Environment:
+  FOB_ENV
+      The environment to use without --env. It cannot be a protected one.
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr
