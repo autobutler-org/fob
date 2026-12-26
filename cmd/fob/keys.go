@@ -110,6 +110,45 @@ Replace the secrets themselves in that case.`,
 	}
 }
 
+func keysNewSessionKeyCommand() command {
+	const name = "keys new-session-key"
+	return command{
+		name:    name,
+		summary: "End every session and replace the key that authenticates them.",
+		about: `End every session and replace the key that authenticates them. Do this when
+someone may have copied the root key and the database: with both, they can make
+sessions of their own. Change the root key first, with 'fob keys reroot', or
+they can read the new session key as well.
+
+Servers keep running, and everyone has to log in again.`,
+		env: databaseEnv,
+		setup: func(fs *flag.FlagSet) runner {
+			path, load := rootKeyFlags(fs)
+			return func(ctx context.Context, _ []string, s streams) int {
+				if *path == "" {
+					return usageError(s, name, "missing --root-key-file")
+				}
+				return withDatabase(ctx, s, name, func(pool *pgxpool.Pool) error {
+					root, err := load(*path)
+					if err != nil {
+						return err
+					}
+					st, err := store.Open(ctx, pool, root)
+					if err != nil {
+						return err
+					}
+					ended, err := st.ReplaceSessionKey(ctx)
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(s.out, "Replaced the session key and ended %d sessions.\n", ended)
+					return nil
+				})
+			}
+		},
+	}
+}
+
 func keysRerootCommand() command {
 	const name = "keys reroot"
 	return command{

@@ -16,3 +16,6 @@ DELETE FROM sessions WHERE id = @id;
 -- name: DeleteExpiredSessions :exec
 -- Skips rows another server is deleting, so two of these cannot deadlock.
 DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at <= now() FOR UPDATE SKIP LOCKED);
+
+-- name: DeleteAllSessions :execrows
+DELETE FROM sessions;

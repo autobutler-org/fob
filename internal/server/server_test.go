@@ -121,9 +121,10 @@ func TestSecretRoutes(t *testing.T) {
 	s.want(t, 204, "DELETE", data, token, "")
 	s.want(t, 404, "GET", data, token, "")
 	got = s.want(t, 200, "GET", meta, token, "")
-	if got.field(t, "current_version") != 0.0 || got.field(t, "latest_version") != 2.0 || !strings.Contains(got.body, `"owner":"ops"`) {
+	if got.field(t, "current_version") != 0.0 || got.field(t, "latest_version") != 3.0 || !strings.Contains(got.body, `"owner":"ops"`) {
 		t.Errorf("metadata = %s", got.body)
 	}
+	s.want(t, 409, "POST", data, token, `{"data":{"value":"stale"},"options":{"cas":2}}`)
 	s.want(t, 204, "DELETE", meta, token, "")
 	s.want(t, 404, "GET", data+"?version=1", token, "")
 

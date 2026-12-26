@@ -31,7 +31,7 @@ func (q *Queries) DemoteCurrent(ctx context.Context, arg DemoteCurrentParams) (i
 
 const destroyMetadata = `-- name: DestroyMetadata :exec
 UPDATE secrets SET metadata = NULL, metadata_revision = metadata_revision + 1
-WHERE project = $1 AND secret = $2 AND environment = $3 AND metadata IS NOT NULL
+WHERE project = $1 AND secret = $2 AND environment = $3
 `
 
 type DestroyMetadataParams struct {
@@ -212,9 +212,10 @@ func (q *Queries) ListSecrets(ctx context.Context, project string) ([]ListSecret
 }
 
 const listVersions = `-- name: ListVersions :many
-SELECT version, state, created_at FROM secret_versions
-WHERE project = $1 AND secret = $2 AND environment = $3
-ORDER BY version
+SELECT v.version, v.state, v.created_at, s.latest_version
+FROM secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE s.project = $1 AND s.secret = $2 AND s.environment = $3
+ORDER BY v.version
 `
 
 type ListVersionsParams struct {
@@ -224,11 +225,14 @@ type ListVersionsParams struct {
 }
 
 type ListVersionsRow struct {
-	Version   int64
-	State     string
-	CreatedAt time.Time
+	Version       int64
+	State         string
+	CreatedAt     time.Time
+	LatestVersion int64
 }
 
+// latest_version comes from the same snapshot, so a write that is checked
+// against it cannot miss a removal that this list does not show.
 func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]ListVersionsRow, error) {
 	rows, err := q.db.Query(ctx, listVersions, arg.Project, arg.Secret, arg.Environment)
 	if err != nil {
@@ -238,7 +242,12 @@ func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]L
 	items := []ListVersionsRow{}
 	for rows.Next() {
 		var i ListVersionsRow
-		if err := rows.Scan(&i.Version, &i.State, &i.CreatedAt); err != nil {
+		if err := rows.Scan(
+			&i.Version,
+			&i.State,
+			&i.CreatedAt,
+			&i.LatestVersion,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -525,5 +534,23 @@ UPDATE store SET wrapped_session_key = $1
 
 func (q *Queries) SetSessionKey(ctx context.Context, wrappedSessionKey []byte) error {
 	_, err := q.db.Exec(ctx, setSessionKey, wrappedSessionKey)
+	return err
+}
+
+const skipVersion = `-- name: SkipVersion :exec
+UPDATE secrets SET latest_version = latest_version + 1
+WHERE project = $1 AND secret = $2 AND environment = $3
+`
+
+type SkipVersionParams struct {
+	Project     string
+	Secret      string
+	Environment string
+}
+
+// Uses up a version number for a removal, so that a write checked against the
+// number before it conflicts.
+func (q *Queries) SkipVersion(ctx context.Context, arg SkipVersionParams) error {
+	_, err := q.db.Exec(ctx, skipVersion, arg.Project, arg.Secret, arg.Environment)
 	return err
 }

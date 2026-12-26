@@ -70,13 +70,22 @@ SELECT project, secret, environment, metadata, metadata_revision FROM secrets WH
 UPDATE secrets SET metadata = @metadata
 WHERE project = @project AND secret = @secret AND environment = @environment;
 
+-- name: SkipVersion :exec
+-- Uses up a version number for a removal, so that a write checked against the
+-- number before it conflicts.
+UPDATE secrets SET latest_version = latest_version + 1
+WHERE project = @project AND secret = @secret AND environment = @environment;
+
 -- name: SetSessionKey :exec
 UPDATE store SET wrapped_session_key = @wrapped_session_key;
 
 -- name: ListVersions :many
-SELECT version, state, created_at FROM secret_versions
-WHERE project = @project AND secret = @secret AND environment = @environment
-ORDER BY version;
+-- latest_version comes from the same snapshot, so a write that is checked
+-- against it cannot miss a removal that this list does not show.
+SELECT v.version, v.state, v.created_at, s.latest_version
+FROM secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE s.project = @project AND s.secret = @secret AND s.environment = @environment
+ORDER BY v.version;
 
 -- name: ListSecrets :many
 SELECT s.secret, s.environment FROM secrets s
@@ -93,4 +102,4 @@ WHERE project = @project AND secret = @secret AND environment = @environment AND
 
 -- name: DestroyMetadata :exec
 UPDATE secrets SET metadata = NULL, metadata_revision = metadata_revision + 1
-WHERE project = @project AND secret = @secret AND environment = @environment AND metadata IS NOT NULL;
+WHERE project = @project AND secret = @secret AND environment = @environment;

@@ -117,8 +117,8 @@ func Open(ctx context.Context, pool *pgxpool.Pool, roots ...envelope.RootKey) (*
 // version that was current becomes previous.
 //
 // With cas set to AnyVersion the write always happens. Otherwise cas is the
-// latest version the caller knows of, 0 for none, and the write fails with
-// ErrConflict if that is no longer so.
+// latest number the caller knows of, 0 for none, and the write fails with
+// ErrConflict if that is no longer so. Removing a secret uses up a number too.
 func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Value, cas int64) (int64, error) {
 	if err := a.validate(); err != nil {
 		return 0, err
@@ -304,23 +304,25 @@ func (v Summary) Current() bool { return v.State == stateCurrent }
 // Destroyed reports whether the version's content is gone for good.
 func (v Summary) Destroyed() bool { return v.State == stateDestroyed }
 
-// History lists every version of a secret, oldest first.
-func (s *Store) History(ctx context.Context, a Address) ([]Summary, error) {
+// History lists every version of a secret, oldest first, and returns the
+// number to give Put as cas. That is the last version's, or higher once the
+// secret has been deleted or destroyed.
+func (s *Store) History(ctx context.Context, a Address) (versions []Summary, latest int64, err error) {
 	if err := a.validate(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	rows, err := db.New(s.pool).ListVersions(ctx, db.ListVersionsParams(a))
 	if err != nil {
-		return nil, fmt.Errorf("list versions of %s: %w", a, err)
+		return nil, 0, fmt.Errorf("list versions of %s: %w", a, err)
 	}
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("%s: %w", a, ErrNotFound)
+		return nil, 0, fmt.Errorf("%s: %w", a, ErrNotFound)
 	}
-	versions := make([]Summary, len(rows))
+	versions = make([]Summary, len(rows))
 	for i, r := range rows {
 		versions[i] = Summary{r.Version, r.State, r.CreatedAt}
 	}
-	return versions, nil
+	return versions, rows[0].LatestVersion, nil
 }
 
 // List returns the address of every secret in project that has a current
@@ -368,10 +370,13 @@ func (s *Store) remove(ctx context.Context, a Address, f func(*db.Queries) (int6
 			return err
 		}
 		n, err := f(q)
-		if err == nil && n == 0 {
-			err = ErrNotFound
+		if err != nil {
+			return err
 		}
-		return err
+		if n == 0 {
+			return ErrNotFound
+		}
+		return q.SkipVersion(ctx, db.SkipVersionParams(a))
 	})
 	if err != nil {
 		return fmt.Errorf("delete %s: %w", a, err)

@@ -136,6 +136,31 @@ func (s *Store) addSessionKey(ctx context.Context, root envelope.RootKey) error 
 	})
 }
 
+// ReplaceSessionKey ends every session and makes a new key to authenticate the
+// next ones with. A session made with a copy of the old key no longer works.
+// It returns how many sessions it ended.
+func (s *Store) ReplaceSessionKey(ctx context.Context) (ended int64, err error) {
+	err = inTx(ctx, s.pool, func(q *db.Queries) error {
+		row, err := q.LockStoreForKeyChange(ctx)
+		if err != nil {
+			return storeError(err)
+		}
+		sealed, err := s.sealSessionKey(row.ID, row.RootID, envelope.NewKey())
+		if err != nil {
+			return err
+		}
+		if err := q.SetSessionKey(ctx, sealed); err != nil {
+			return err
+		}
+		ended, err = q.DeleteAllSessions(ctx)
+		return err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("replace the session key: %w", err)
+	}
+	return ended, nil
+}
+
 // RotateKEK replaces the KEK and re-encrypts everything under it: every data
 // key and all metadata. The fields themselves are not touched. It returns how
 // many versions it rewrapped.

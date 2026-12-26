@@ -224,7 +224,7 @@ func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	history, err := s.store.History(req.Context(), a)
+	history, latest, err := s.store.History(req.Context(), a)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
 		}
 	}
 	return data(map[string]any{
-		"current_version": current, "latest_version": history[len(history)-1].Number, "versions": versions,
+		"current_version": current, "latest_version": latest, "versions": versions,
 		"custom_metadata": custom, "metadata_revision": revision,
 	}), nil
 }

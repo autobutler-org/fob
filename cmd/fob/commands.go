@@ -61,6 +61,7 @@ func commands() []command {
 		keysInitCommand(),
 		keysRerootCommand(),
 		keysRotateCommand(),
+		keysNewSessionKeyCommand(),
 		migrateCommand(),
 		versionCommand(),
 	}

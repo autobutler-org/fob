@@ -130,8 +130,8 @@ func TestDeleteAndDestroy(t *testing.T) {
 	if list, err := s.List(ctx, "quark"); err != nil || len(list) != 1 || list[0] != prod {
 		t.Errorf("List = %v, %v; want only %v", list, err, prod)
 	}
-	if n := put(t, s, dev, "third"); n != 3 {
-		t.Errorf("the write after a delete got version %d, want 3", n)
+	if n := put(t, s, dev, "third"); n != 4 {
+		t.Errorf("the write after a delete got version %d, want 4", n)
 	}
 
 	if err := s.Destroy(ctx, dev); err != nil {
@@ -143,7 +143,7 @@ func TestDeleteAndDestroy(t *testing.T) {
 	if meta, _, err := s.Metadata(ctx, dev); err != nil || len(meta) != 0 {
 		t.Errorf("metadata after a destroy = %v, %v", meta, err)
 	}
-	history, err := s.History(ctx, dev)
+	history, _, err := s.History(ctx, dev)
 	if err != nil || len(history) != 3 || !history[0].Destroyed() || !history[2].Destroyed() {
 		t.Errorf("History = %v, %v", history, err)
 	}
@@ -157,7 +157,69 @@ func TestDeleteAndDestroy(t *testing.T) {
 	if v, err := s.Get(ctx, prod); err != nil || reveal(v) != "other" {
 		t.Errorf("another environment's secret: %v", err)
 	}
-	if n := put(t, s, dev, "fourth"); n != 4 {
-		t.Errorf("the write after a destroy got version %d, want 4", n)
+	if n := put(t, s, dev, "fourth"); n != 6 {
+		t.Errorf("the write after a destroy got version %d, want 6", n)
+	}
+}
+
+// A writer who read the secret before it was removed must not bring it back.
+func TestStaleWriteAfterRemoval(t *testing.T) {
+	a, root, databaseURL, _ := newStore(t)
+	b := openStore(t, databaseURL, root)
+	ctx := t.Context()
+	for name, remove := range map[string]func(context.Context, store.Address) error{"Delete": b.Delete, "Destroy": b.Destroy} {
+		where := store.Address{Project: "quark", Secret: strings.ToLower(name), Environment: "dev"}
+		seen := put(t, a, where, "old")
+		if err := remove(ctx, where); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := a.Put(ctx, where, one("old"), seen); !errors.Is(err, store.ErrConflict) {
+			t.Errorf("after %s a stale write = version %d, %v; want ErrConflict", name, n, err)
+		}
+		if _, err := a.Get(ctx, where); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("after %s and a stale write, Get = %v", name, err)
+		}
+		// Someone who looks again can write.
+		_, latest, err := a.History(ctx, where)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Put(ctx, where, one("new"), latest); err != nil {
+			t.Errorf("after %s a fresh write = %v", name, err)
+		}
+	}
+	where := store.Address{Project: "quark", Secret: "meta", Environment: "dev"}
+	put(t, a, where, "x")
+	if err := b.Destroy(ctx, where); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SetMetadata(ctx, where, map[string]string{"owner": "ops"}, 0); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("stale metadata after Destroy = %v, want ErrConflict", err)
+	}
+}
+
+func TestReplaceSessionKey(t *testing.T) {
+	a, root, databaseURL, pool := newStore(t)
+	b := openStore(t, databaseURL, root)
+	ctx := t.Context()
+	token, session := login(t, a, "dev", time.Hour)
+	exec(t, pool, `CREATE TABLE copied AS SELECT * FROM sessions`)
+	put(t, a, dev, "kept")
+	if n, err := b.ReplaceSessionKey(ctx); err != nil || n != 1 {
+		t.Fatalf("ReplaceSessionKey ended %d, %v", n, err)
+	}
+	// What was genuine under the old key is refused, even if it is put back.
+	exec(t, pool, `INSERT INTO sessions SELECT * FROM copied`)
+	for _, s := range []*store.Store{a, b} {
+		if _, err := s.Authenticate(ctx, token); !errors.Is(err, store.ErrNoSession) {
+			t.Errorf("session %s under the old key = %v", session.ID, err)
+		}
+	}
+	fresh, _ := login(t, a, "dev", time.Hour)
+	if _, err := b.Authenticate(ctx, fresh); err != nil {
+		t.Errorf("a new session = %v", err)
+	}
+	if v, err := a.Get(ctx, dev); err != nil || reveal(v) != "kept" {
+		t.Errorf("a secret after it = %v", err)
 	}
 }

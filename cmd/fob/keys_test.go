@@ -32,6 +32,7 @@ func TestDatabaseCommandsNeedAURL(t *testing.T) {
 	expect(t, 1, db.DatabaseURLEnv, "keys", "init", "--root-key-file", "x")
 	expect(t, 2, "missing --root-key-file", "keys", "init")
 	expect(t, 2, "missing --root-key-file", "keys", "rotate")
+	expect(t, 2, "missing --root-key-file", "keys", "new-session-key")
 	expect(t, 2, "missing --new-root-key-file", "keys", "reroot", "--root-key-file", "x")
 }
 
@@ -64,6 +65,9 @@ func TestKeysLifecycle(t *testing.T) {
 	expect(t, 0, "already under the new root key", append(reroot, "--servers-have-both")...)
 	expect(t, 1, "different root key", "keys", "rotate", "--root-key-file", root)
 	expect(t, 0, "rewrapped 0", "keys", "rotate", "--root-key-file", next)
+
+	expect(t, 1, "different root key", "keys", "new-session-key", "--root-key-file", root)
+	expect(t, 0, "ended 0 sessions", "keys", "new-session-key", "--root-key-file", next)
 
 	if err := os.Chmod(next, 0o644); err != nil {
 		t.Fatal(err)

@@ -64,7 +64,8 @@ The secret routes follow Vault's KV v2 API: `/v1/secret/data/PROJECT/SECRET/ENV`
 token in `X-Vault-Token` or `Authorization: Bearer`. Values are strings. Nothing else of Vault's API is promised.
 
 `DELETE` on `data` leaves the versions, and `fob rollback` brings the last one back. `DELETE` on `metadata` erases them
-all.
+all. Both use up a version number, so a write whose `cas` is from before the removal conflicts. Take `cas` from
+`latest_version` in the metadata.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
 seconds.
