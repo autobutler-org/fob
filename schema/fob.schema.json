@@ -19,12 +19,12 @@
       "description": "Every environment. All have the same secrets, with values of their own.",
       "type": "object",
       "minProperties": 1,
-      "propertyNames": { "$ref": "#/$defs/name" },
+      "propertyNames": { "$ref": "#/$defs/name", "not": { "pattern": "^(previews$|preview-)" } },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "protected": { "description": "It must be named explicitly, and is never written to a repo.", "type": "boolean" }
+          "protected": { "description": "It must be named explicitly, and is never written to a repo. Its values are never copied, and are compared with those of other environments.", "type": "boolean" }
         }
       }
     },
@@ -119,7 +119,9 @@
           "type": "object",
           "propertyNames": { "$ref": "#/$defs/name" },
           "additionalProperties": { "type": "string", "pattern": "\\S" }
-        }
+        },
+        "renamed_from": { "description": "The name it had before. That name goes on reading the same, and must no longer be declared.", "$ref": "#/$defs/name" },
+        "same_value_ok": { "description": "The reason why a protected environment may have the same value as another one.", "type": "string", "pattern": "\\S" }
       }
     }
   }

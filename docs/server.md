@@ -32,7 +32,7 @@ roles:
   developers:
     people: [dana]
     allow:
-      - {project: "*", env: [dev], can: write}
+      - {project: "*", env: [dev, previews], can: write}
       - {project: quark, env: [prod], secrets: [db], can: check}
       - {project: "*", shape: add}
   ci-main:
@@ -85,7 +85,8 @@ space of the database: **when an entry cannot be written, nothing is served.**
 
 A `shape` rule has only `project` beside it, and it shows and changes no values.
 
-What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
+What no rule allows is denied. Environments are listed by name, so a new one starts closed. `previews` stands for all
+[preview environments](manifest.md#preview-environments), and nothing else covers them. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
 
 A role is for people, or for the workloads of an issuer: [jobs and pods](#github-actions-and-kubernetes), or
@@ -273,13 +274,24 @@ token in `X-Vault-Token` or `Authorization: Bearer`. Values are strings. Nothing
 all. Both use up a version number, so a write whose `cas` is from before the removal conflicts. Take `cas` from
 `latest_version` in the metadata.
 
-`GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md). A write that does not
+`GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md), with the status of
+each secret by environment. `POST` on `.../shape/prune` deletes what is retired and no longer read. `GET` and `POST` on
+`/v1/fob/projects/PROJECT/environments`, and `DELETE` on `.../environments/NAME`, are for
+[preview environments](manifest.md#preview-environments). An old name of a renamed secret reads as the new one, and a
+write to it gets a 422. A write that does not
 follow the shape gets a 422 that says what to do and never names the secret or repeats the value. **A project with no
 shape accepts no values**, so after an upgrade from a release without shapes, run `fob shape apply` for each project. What
 was stored before stays readable.
 
 A write can carry `expires_at`, a time in the future as RFC 3339 has it. It is stored in the metadata under that name. For
 a secret with `expiry: required`, a write without it is refused, and so is metadata without it.
+
+Every value read is recorded with who read it, at most once a minute for each secret. A value that cannot be recorded is
+not returned.
+
+Every server looks once a minute for work that is due: deleting preview environments whose time is up, and the daily
+comparison of [protected values](manifest.md#the-same-value-in-two-environments). Postgres sees to it that one of them
+does each piece, and if that one dies another does it.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
 seconds.

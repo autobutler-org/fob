@@ -35,10 +35,10 @@ WHERE project = @project AND secret = @secret AND environment = @environment;
 UPDATE secret_versions SET state = 'previous'
 WHERE project = @project AND secret = @secret AND environment = @environment AND state = 'current';
 
--- name: InsertCurrentVersion :one
-INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count)
-VALUES (@project, @secret, @environment, @version, 'current', @kek_id, @wrapped_key, @fields, @field_count::integer)
-RETURNING created_at;
+-- name: InsertCurrentVersion :exec
+-- A copy passes created_at, since the value is as old as it was.
+INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count, created_at)
+VALUES (@project, @secret, @environment, @version, 'current', @kek_id, @wrapped_key, @fields, @field_count::integer, coalesce(sqlc.narg(created_at)::timestamptz, now()));
 
 -- name: ReadVersion :one
 -- One statement, so the KEK and the row it wraps come from one snapshot, even

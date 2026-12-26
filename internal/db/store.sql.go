@@ -108,10 +108,9 @@ func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const insertCurrentVersion = `-- name: InsertCurrentVersion :one
-INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count)
-VALUES ($1, $2, $3, $4, 'current', $5, $6, $7, $8::integer)
-RETURNING created_at
+const insertCurrentVersion = `-- name: InsertCurrentVersion :exec
+INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count, created_at)
+VALUES ($1, $2, $3, $4, 'current', $5, $6, $7, $8::integer, coalesce($9::timestamptz, now()))
 `
 
 type InsertCurrentVersionParams struct {
@@ -123,10 +122,12 @@ type InsertCurrentVersionParams struct {
 	WrappedKey  []byte
 	Fields      []byte
 	FieldCount  int32
+	CreatedAt   *time.Time
 }
 
-func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVersionParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, insertCurrentVersion,
+// A copy passes created_at, since the value is as old as it was.
+func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVersionParams) error {
+	_, err := q.db.Exec(ctx, insertCurrentVersion,
 		arg.Project,
 		arg.Secret,
 		arg.Environment,
@@ -135,10 +136,9 @@ func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVer
 		arg.WrappedKey,
 		arg.Fields,
 		arg.FieldCount,
+		arg.CreatedAt,
 	)
-	var created_at time.Time
-	err := row.Scan(&created_at)
-	return created_at, err
+	return err
 }
 
 const listMetadata = `-- name: ListMetadata :many

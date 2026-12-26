@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/delivery"
@@ -70,11 +71,11 @@ func (s *server) Shape(_ context.Context, project string) (client.Shape, error) 
 	for name, secret := range registered.Secrets {
 		statuses := map[string]shape.Status{}
 		for env := range registered.Environments {
-			n := -1
+			var current *shape.Value
 			if fields, ok := s.values[project+"/"+name+"/"+env]; ok {
-				n = len(fields)
+				current = &shape.Value{Fields: len(fields)}
 			}
-			statuses[env] = registered.Status(name, env, n)
+			statuses[env], _ = registered.Status(name, env, current, time.Now())
 		}
 		out.Secrets[name] = client.ShapeSecret{RegisteredSecret: secret, Values: statuses}
 	}

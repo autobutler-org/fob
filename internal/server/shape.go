@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/shape"
@@ -21,19 +24,39 @@ var commitPattern = regexp.MustCompile(`^([0-9a-f]{7,64})?$`)
 // and one the caller may see nothing of give the same answer.
 func (*Server) readShape(req *http.Request, who caller) (any, error) {
 	project := req.PathValue("project")
-	granted := who.role.MayShape(policy.Add, project)
-	registered, err := who.store.Shape(req.Context(), project)
-	if !granted && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid)) {
-		return nil, errDenied
-	}
+	registered, err := visibleShape(req.Context(), project, who)
 	if err != nil {
 		return nil, err
 	}
 	seen := describeShape(project, registered, who.role)
-	if !granted && len(seen.Secrets) == 0 {
+	if len(seen.Secrets) == 0 && !who.role.MayShape(policy.Add, project) {
 		return nil, errDenied
 	}
+	matches, err := who.store.Matches(req.Context(), project, "", func(at, other store.Address, protected bool) bool {
+		return mayCompare(who.role, at, other, protected) && who.role.Can(policy.Check, other)
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range matches {
+		view := seen.Secrets[m.Protected.Secret]
+		if view.SameAs == nil {
+			view.SameAs = map[string][]string{}
+		}
+		view.SameAs[m.Protected.Environment] = append(view.SameAs[m.Protected.Environment], m.Other)
+		seen.Secrets[m.Protected.Secret] = view
+	}
 	return data(seen), nil
+}
+
+// visibleShape is a project's shape. For a caller with no grant on it, none is
+// the same as one they may not see.
+func visibleShape(ctx context.Context, project string, who caller) (store.Shape, error) {
+	registered, err := who.store.Shape(ctx, project)
+	if (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid)) && !who.role.MayShape(policy.Add, project) {
+		return store.Shape{}, errDenied
+	}
+	return registered, err
 }
 
 func (*Server) applyShape(req *http.Request, who caller) (any, error) {
@@ -72,7 +95,9 @@ type shapeView struct {
 	Revision     int64                        `json:"revision"`
 	Commit       string                       `json:"commit"`
 	Environments map[string]shape.Environment `json:"environments"`
-	Secrets      map[string]secretView        `json:"secrets"`
+	// Previews are the temporary environments that the caller may check.
+	Previews map[string]previewView `json:"previews"`
+	Secrets  map[string]secretView  `json:"secrets"`
 }
 
 type secretView struct {
@@ -80,22 +105,60 @@ type secretView struct {
 	// Values says where the secret has a value, in the environments the caller
 	// may check.
 	Values map[string]shape.Status `json:"values"`
+	// Due says when an expiring value expires, or when the rotation of a stale
+	// one was due.
+	Due map[string]time.Time `json:"due,omitempty"`
+	// SameAs lists, by protected environment, the others that have the same
+	// value. Only those who may write the protected one see it.
+	SameAs map[string][]string `json:"same_as,omitempty"`
 }
 
 func describeShape(project string, s store.Shape, role policy.Role) shapeView {
-	view := shapeView{project, s.Revision, s.Commit, map[string]shape.Environment{}, map[string]secretView{}}
+	view := shapeView{project, s.Revision, s.Commit, map[string]shape.Environment{}, map[string]previewView{}, map[string]secretView{}}
 	granted := role.MayShape(policy.Add, project)
 	if granted {
 		view.Environments = s.Environments
 	}
+	for _, env := range environmentsOf(project, s, role) {
+		if env.Preview != nil {
+			view.Previews[env.Name] = *env.Preview
+		}
+	}
+	// A caller sees the other name of a renamed secret if they may see that.
+	visible := func(name string) string {
+		for env := range s.Environments {
+			if granted || role.Can(policy.Check, store.Address{Project: project, Secret: name, Environment: env}) {
+				return name
+			}
+		}
+		return ""
+	}
 	for name, secret := range s.Secrets {
-		values, reasons := map[string]shape.Status{}, map[string]string{}
+		values, reasons, due := map[string]shape.Status{}, map[string]string{}, map[string]time.Time{}
+		status := func(env string) {
+			a := store.Address{Project: project, Secret: name, Environment: env}
+			at := a
+			var pending bool
+			if at.Secret, pending = s.Resolve(name); pending && !role.Can(policy.Check, at) {
+				values[env] = shape.StatusUnset
+				return
+			}
+			var when time.Time
+			if values[env], when = s.Status(a); !when.IsZero() {
+				due[env] = when.UTC()
+			}
+		}
+		for env := range view.Previews {
+			if role.Can(policy.Check, store.Address{Project: project, Secret: name, Environment: env}) {
+				status(env)
+			}
+		}
 		for env, about := range s.Environments {
 			a := store.Address{Project: project, Secret: name, Environment: env}
 			if !role.Can(policy.Check, a) {
 				continue
 			}
-			values[env] = s.Status(a)
+			status(env)
 			view.Environments[env] = about
 			if reason, ok := secret.NotApplicable[env]; ok {
 				reasons[env] = reason
@@ -106,8 +169,9 @@ func describeShape(project string, s store.Shape, role policy.Role) shapeView {
 				continue
 			}
 			secret.NotApplicable = reasons
+			secret.RenamedFrom, secret.RenamedTo = visible(secret.RenamedFrom), visible(secret.RenamedTo)
 		}
-		view.Secrets[name] = secretView{secret, values}
+		view.Secrets[name] = secretView{RegisteredSecret: secret, Values: values, Due: due}
 	}
 	return view
 }
@@ -122,7 +186,7 @@ func explainMissing(ctx context.Context, st *store.Store, a store.Address, err e
 	if shapeErr != nil {
 		return err // it is still not found
 	}
-	if _, notWritable := registered.Writable(a.Secret, a.Environment); notWritable != nil {
+	if !registered.Declares(a) {
 		return err
 	}
 	return fmt.Errorf("%s: %w", a, errUnset)
@@ -133,7 +197,7 @@ const otherEnvironment = "other"
 
 // countSecrets counts the secrets that are declared and not retired. An
 // environment is named only if the server config does, since anyone with
-// `shape: add` can make up another.
+// `shape: add` can make up another. All previews count as one.
 func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, error) {
 	all, err := s.store.Shapes(ctx)
 	if err != nil {
@@ -149,9 +213,12 @@ func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, err
 	}
 	counts := map[string]map[shape.Status]int64{}
 	for project, registered := range all {
-		for env := range registered.Environments {
+		envs := slices.Collect(maps.Keys(registered.Environments))
+		for _, env := range slices.AppendSeq(envs, maps.Keys(registered.Previews)) {
 			label := env
-			if !known[env] {
+			if shape.IsPreview(env) {
+				label = shape.Previews
+			} else if !known[env] {
 				label = otherEnvironment
 			}
 			if counts[label] == nil {
@@ -159,7 +226,8 @@ func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, err
 			}
 			for name, secret := range registered.Secrets {
 				if secret.State != shape.Retired {
-					counts[label][registered.Status(store.Address{Project: project, Secret: name, Environment: env})]++
+					status, _ := registered.Status(store.Address{Project: project, Secret: name, Environment: env})
+					counts[label][status]++
 				}
 			}
 		}

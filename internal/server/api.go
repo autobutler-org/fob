@@ -30,6 +30,8 @@ const (
 	opLogin   = "login"
 	opAccount = "account"
 	opShape   = "shape"
+
+	opEnvironment = "environment"
 )
 
 // Denial reasons, as telemetry names them.
@@ -101,6 +103,10 @@ func routes() []route {
 		{"GET /v1/secret/metadata/{project}", opCheck, "list", (*Server).listSecrets, false},
 		{"GET /v1/fob/projects/{project}/shape", opShape, "shape.read", (*Server).readShape, false},
 		{"PUT /v1/fob/projects/{project}/shape", opShape, "shape.apply", (*Server).applyShape, false},
+		{"POST /v1/fob/projects/{project}/shape/prune", opShape, "shape.prune", (*Server).pruneShape, false},
+		{"GET /v1/fob/projects/{project}/environments", opEnvironment, "env.list", (*Server).listEnvironments, false},
+		{"POST /v1/fob/projects/{project}/environments", opEnvironment, "env.create", (*Server).createPreview, false},
+		{"DELETE /v1/fob/projects/{project}/environments/{environment}", opEnvironment, "env.delete", (*Server).deletePreview, false},
 		{"GET /v1/auth/token/lookup-self", opSession, "session.show", (*Server).lookupSelf, false},
 		{"POST /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},
 		{"PUT /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},
@@ -247,8 +253,42 @@ func (c caller) address(req *http.Request, verb policy.Verb) (store.Address, err
 	return a, nil
 }
 
+// reader is who the last read of a secret is put down to.
+func (c caller) reader() string {
+	if c.Method == store.MethodPassword {
+		return c.Identity
+	}
+	return c.Identity + " as " + c.Role
+}
+
+// locate is address for reading, and follows renames. at is where the values
+// are, and used is the name that this counts as a use of.
+func locate(req *http.Request, who caller, verb policy.Verb) (at, used store.Address, err error) {
+	asked, err := who.address(req, verb)
+	if err != nil {
+		return asked, asked, err
+	}
+	at, pending, err := who.store.Resolve(req.Context(), asked)
+	if err != nil {
+		return at, asked, err
+	}
+	if !pending {
+		if at != asked {
+			who.entry.Target = at.Secret
+		}
+		return at, asked, nil
+	}
+	// Whoever may add to the shape can say that a name of theirs was another
+	// secret's. That must not let them see it.
+	if !who.role.Can(verb, at) {
+		return at, at, errDenied
+	}
+	who.entry.Target = at.Secret
+	return at, at, nil
+}
+
 func (s *Server) readSecret(req *http.Request, who caller) (any, error) {
-	a, err := who.address(req, policy.Read)
+	a, used, err := locate(req, who, policy.Read)
 	if err != nil {
 		return nil, err
 	}
@@ -268,12 +308,17 @@ func (s *Server) readSecret(req *http.Request, who caller) (any, error) {
 		return nil, err
 	}
 	who.entry.Version = v.Number
+	if err := who.store.RecordRead(req.Context(), used, who.reader()); err != nil {
+		return nil, err
+	}
 	fields := make(map[string]string, len(v.Fields))
 	for name, value := range v.Fields {
 		fields[name] = string(value.Reveal())
 	}
 	return data(map[string]any{"data": fields, "metadata": describeVersion(store.Summary{Number: v.Number, State: v.State, CreatedAt: v.CreatedAt})}), nil
 }
+
+const sameValue = "this value is the same as in another environment, so whoever can read it there has this one too: use a value of its own, or give the reason in fob.yaml as same_value_ok"
 
 func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 	a, err := who.address(req, policy.Write)
@@ -297,7 +342,11 @@ func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 		return nil, err
 	}
 	who.entry.Version = number
-	return data(map[string]any{"version": number}), nil
+	version := map[string]any{"version": number}
+	if sharesValue(req.Context(), a, who) {
+		return map[string]any{"data": version, "warnings": []string{sameValue}}, nil
+	}
+	return data(version), nil
 }
 
 func (s *Server) deleteSecret(req *http.Request, who caller) (any, error) {
@@ -317,7 +366,7 @@ func (s *Server) destroySecret(req *http.Request, who caller) (any, error) {
 }
 
 func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
-	a, err := who.address(req, policy.Check)
+	a, _, err := locate(req, who, policy.Check)
 	if err != nil {
 		return nil, err
 	}

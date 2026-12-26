@@ -412,6 +412,18 @@ func TestServerRoleCannotChangeEntries(t *testing.T) {
 
 	// Everything a server does.
 	stop := traffic(t, []*store.Store{s})
+	if err := s.RecordRead(ctx, store.Address{Project: "p", Secret: "s", Environment: "dev"}, "dana"); err != nil {
+		t.Error(err)
+	}
+	if err := s.DeletePreview(ctx, "p", "preview-1"); !errors.Is(err, store.ErrNoPreview) {
+		t.Errorf("DeletePreview = %v", err)
+	}
+	if _, err := s.ExpirePreviews(ctx); err != nil {
+		t.Error(err)
+	}
+	if ran, _, err := s.CompareDaily(ctx); !ran || err != nil {
+		t.Errorf("CompareDaily = %v, %v", ran, err)
+	}
 	setUp(t, s, "dana", "hash")
 	attempt, err := s.BeginAttempt(ctx, "dana", "192.0.2.1")
 	if err != nil {

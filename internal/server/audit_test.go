@@ -144,6 +144,38 @@ func TestEntriesSayWho(t *testing.T) {
 	}
 }
 
+// An entry says what a preview got its values from, and what a renamed secret
+// is called now.
+func TestEntriesOfEnvironmentsAndRenames(t *testing.T) {
+	site := newSite(t)
+	site.cfg.Roles["all"] = policy.Role{Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}, policy.Rule{Project: "*", Env: []string{"previews"}, Can: policy.Write})}
+	s := site.start(t)
+	all := site.token(t, "all")
+	const shapes = "/v1/fob/projects/audited/shape"
+	s.want(t, 200, "PUT", shapes, all, `{"shape":{"environments":{"dev":{}},"secrets":{"old":{}}}}`)
+	s.want(t, 200, "POST", "/v1/secret/data/audited/old/dev", all, `{"data":{"value":"x"}}`)
+	s.want(t, 200, "PUT", shapes, all, `{"shape":{"environments":{"dev":{}},"secrets":{"new":{"renamed_from":"old"}}}}`)
+	const environments = "/v1/fob/projects/audited/environments"
+	for _, r := range []struct {
+		status                   int
+		method, path, body, want string
+	}{
+		{200, "GET", "/v1/secret/data/audited/old/dev", "", "read ok old dev new"},
+		{200, "GET", "/v1/secret/data/audited/new/dev", "", "read ok new dev "},
+		{200, "POST", environments, `{"name":"preview-1","from":"dev","ttl":"1d"}`, "env.create ok  preview-1 dev"},
+		{200, "POST", environments, `{"name":"preview-2","from":"dev","ttl":"1d","copy":true}`, "env.copy ok  preview-2 dev"},
+		{403, "POST", environments, `{"name":"not a preview","from":"dev","ttl":"1d"}`, "env.create denied   "},
+		{204, "DELETE", environments + "/preview-1", "", "env.delete ok  preview-1 "},
+		{200, "POST", shapes + "/prune", "", "shape.prune ok   "},
+	} {
+		s.want(t, r.status, r.method, r.path, all, r.body)
+		e := site.newest(t, 1)[0]
+		if got := strings.Join([]string{e.Action, e.Result, e.Secret, e.Environment, e.Target}, " "); got != r.want || e.Project != "audited" {
+			t.Errorf("%s %s: entry %q, want %q", r.method, r.path, got, r.want)
+		}
+	}
+}
+
 func TestNothingWithoutAnEntry(t *testing.T) {
 	site := newSite(t)
 	s := site.start(t)

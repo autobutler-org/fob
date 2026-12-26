@@ -53,19 +53,22 @@ A test fails when the server exports a metric or an attribute that is not in thi
 
 | Attribute | Values |
 | --- | --- |
-| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape` |
+| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape`, `environment` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
 | `fob.provider` | `github`, `kubernetes` |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
-| `fob.environment` | An environment that a role in the server config names; `other` for the rest together |
-| `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `n/a` (marked `not_applicable`) |
+| `fob.environment` | An environment that a role in the server config names; `previews` for all preview environments together; `other` for the rest together |
+| `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `expiring` (within 30 days, or expired), `stale` (its rotation is overdue), `n/a` (marked `not_applicable`) |
 | `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `audit`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
 
 ## Alerts
 
 Only `fault` counts against availability, so bad requests cannot use up an error budget. A dead server reports nothing:
 probe `/v1/fob/health` from outside as well.
+
+Work in the background has no metric yet. It logs `background work failed` with an `error_type`, and warns when a
+protected value is the same as in another environment, without saying which.
 
 A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying
 above zero means the pool is full.

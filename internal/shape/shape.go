@@ -16,7 +16,9 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/redact"
 )
@@ -34,12 +36,42 @@ var (
 	// ErrConflict is returned when an apply that may only add would change
 	// what is registered.
 	ErrConflict = errors.New("already declared differently")
+	// ErrRenamed is returned for a write to the old name of a secret.
+	ErrRenamed = errors.New("renamed: write it by its new name")
+	// ErrRenamePending is returned for a write to a new name before main has
+	// applied the rename.
+	ErrRenamePending = errors.New("not renamed on main yet: write it by its old name until then")
+	// ErrOldName is returned when main declares a secret under a name that
+	// still stands for another one.
+	ErrOldName = errors.New("still the old name of another secret: run `fob shape prune` first, or use another name")
 )
+
+// Previews is the group of all preview environments, in roles and in metrics.
+const Previews = "previews"
+
+const previewPrefix = "preview-"
+
+// IsPreview reports whether env is made by `fob env create`. The name alone
+// decides it. So no access rule needs a lookup, and nothing in the database can
+// make one kind of environment pass for the other.
+func IsPreview(env string) bool { return strings.HasPrefix(env, previewPrefix) }
+
+// ParsePeriod reads a number of hours or days, such as 12h or 30d.
+func ParsePeriod(text string) (time.Duration, bool) {
+	if !periodPattern.MatchString(text) {
+		return 0, false
+	}
+	n, _ := strconv.Atoi(text[:len(text)-1]) // the pattern allows four digits
+	if text[len(text)-1] == 'd' {
+		n *= 24
+	}
+	return time.Duration(n) * time.Hour, true
+}
 
 var (
 	namePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 	fieldPattern  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
-	rotatePattern = regexp.MustCompile(`^[1-9][0-9]{0,3}[hd]$`)
+	periodPattern = regexp.MustCompile(`^[1-9][0-9]{0,3}[hd]$`)
 	urlPattern    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^\s[:cntrl:]]+$`)
 )
 
@@ -131,6 +163,11 @@ type Secret struct {
 	// NotApplicable gives the reason for each environment that has no use for
 	// the secret.
 	NotApplicable map[string]string `json:"not_applicable,omitempty" yaml:"not_applicable"`
+	// RenamedFrom is the name the secret had before.
+	RenamedFrom string `json:"renamed_from,omitempty" yaml:"renamed_from"`
+	// SameValueOK is the reason why a protected environment may have the same
+	// value as another one.
+	SameValueOK string `json:"same_value_ok,omitempty" yaml:"same_value_ok"`
 }
 
 // ExpiryRequired reports whether every version needs an expiry date.
@@ -198,7 +235,11 @@ func (s Shape) Problems() []Problem {
 		if !ValidName(env) {
 			add(fmt.Sprintf("environment %q %s", env, nameRule), "environments", env)
 		}
+		if env == Previews || IsPreview(env) {
+			add(fmt.Sprintf("environment %q: this name is for temporary environments: make one with `fob env create`, or use another name", env), "environments", env)
+		}
 	}
+	renamed := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(s.Secrets)) {
 		secret := s.Secrets[name]
 		at := func(text string, path ...string) {
@@ -207,7 +248,7 @@ func (s Shape) Problems() []Problem {
 		if !ValidName(name) {
 			add(fmt.Sprintf("secret %q %s", name, nameRule), "secrets", name)
 		}
-		if secret.Rotate != "" && !rotatePattern.MatchString(secret.Rotate) {
+		if secret.Rotate != "" && !periodPattern.MatchString(secret.Rotate) {
 			at("rotate: use a number of days or hours, such as 30d or 12h", "rotate")
 		}
 		if secret.Expiry != "" && !secret.ExpiryRequired() {
@@ -215,6 +256,21 @@ func (s Shape) Problems() []Problem {
 		}
 		if secret.Generate != "" && secret.Generate != "random" {
 			at("generate: use random, or leave it out", "generate")
+		}
+		if from := secret.RenamedFrom; from != "" {
+			if !ValidName(from) {
+				at(fmt.Sprintf("renamed_from: %q %s", from, nameRule), "renamed_from")
+			}
+			if _, ok := s.Secrets[from]; ok {
+				at("renamed_from: "+from+" is still declared: remove it, because its name goes on working by itself", "renamed_from")
+			}
+			if other, ok := renamed[from]; ok {
+				at("renamed_from: "+from+" is renamed to "+other+" already", "renamed_from")
+			}
+			renamed[from] = name
+		}
+		if secret.SameValueOK != "" && strings.TrimSpace(secret.SameValueOK) == "" {
+			at("same_value_ok needs a reason: say why the value may be the same", "same_value_ok")
 		}
 		for _, field := range slices.Sorted(maps.Keys(secret.Fields)) {
 			t := secret.Fields[field]
@@ -283,6 +339,9 @@ type Registered struct {
 type RegisteredSecret struct {
 	Secret
 	State State `json:"state"`
+	// RenamedTo is set on an old name, which is retired and reads as the
+	// secret with this name. That one is never an old name itself.
+	RenamedTo string `json:"renamed_to,omitempty"`
 }
 
 // Changes names the secrets an apply touched.
@@ -293,10 +352,13 @@ type Changes struct {
 	// StillRetired are declared in what was applied, which may not bring them
 	// back.
 	StillRetired []string `json:"still_retired"`
+	// Renamed has the old name of each secret that got a new one. The current
+	// values of the old name belong to the new one from now on.
+	Renamed map[string]string `json:"renamed"`
 }
 
 // Any reports whether a secret was touched.
-func (c Changes) Any() bool { return len(c.Added)+len(c.Changed)+len(c.Retired) > 0 }
+func (c Changes) Any() bool { return len(c.Added)+len(c.Changed)+len(c.Retired)+len(c.Renamed) > 0 }
 
 // Apply merges s, which must be normalized and without problems, into r and
 // returns the result. r itself is not changed.
@@ -304,10 +366,10 @@ func (c Changes) Any() bool { return len(c.Added)+len(c.Changed)+len(c.Retired) 
 // Without full it only adds: what s lacks stays as it is, and what s declares
 // differently is ErrConflict. With full, s is what main declares: it replaces
 // declarations, and an active secret it lacks is retired. A proposed one stays,
-// because it belongs to a branch that main does not have yet.
+// because it belongs to a branch that main does not have yet. Only full renames.
 func (r Registered) Apply(s Shape, commit string, full bool) (Registered, Changes, error) {
 	next := Registered{Commit: r.Commit, Environments: map[string]Environment{}, Secrets: map[string]RegisteredSecret{}}
-	changes := Changes{Added: []string{}, Changed: []string{}, Retired: []string{}, StillRetired: []string{}}
+	changes := Changes{Added: []string{}, Changed: []string{}, Retired: []string{}, StillRetired: []string{}, Renamed: map[string]string{}}
 	maps.Copy(next.Secrets, r.Secrets)
 	if full {
 		next.Commit = commit
@@ -324,17 +386,28 @@ func (r Registered) Apply(s Shape, commit string, full bool) (Registered, Change
 		secret := s.Secrets[name]
 		old, exists := r.Secrets[name]
 		changed := exists && !old.Same(secret)
+		if full {
+			from, err := r.renames(s, name, secret)
+			if err != nil {
+				return Registered{}, Changes{}, fmt.Errorf("secret %s: %w", name, err)
+			}
+			if from != "" {
+				changes.Renamed[name] = from
+			}
+		}
 		switch {
 		case !exists:
 			state := Proposed
 			if full {
 				state = Active
 			}
-			next.Secrets[name] = RegisteredSecret{secret, state}
-			changes.Added = append(changes.Added, name)
+			next.Secrets[name] = RegisteredSecret{Secret: secret, State: state}
+			if changes.Renamed[name] == "" {
+				changes.Added = append(changes.Added, name)
+			}
 		case full:
-			next.Secrets[name] = RegisteredSecret{secret, Active}
-			if changed || old.State == Retired {
+			next.Secrets[name] = RegisteredSecret{Secret: secret, State: Active}
+			if changes.Renamed[name] == "" && (changed || old.State == Retired) {
 				changes.Changed = append(changes.Changed, name)
 			}
 		case old.State == Retired:
@@ -343,15 +416,88 @@ func (r Registered) Apply(s Shape, commit string, full bool) (Registered, Change
 			return Registered{}, Changes{}, fmt.Errorf("secret %s: %w", name, ErrConflict)
 		}
 	}
+	for name, from := range changes.Renamed {
+		for old, secret := range next.Secrets {
+			if old == from || old != name && secret.RenamedTo == from {
+				next.Secrets[old] = RegisteredSecret{secret.Secret, Retired, name}
+			}
+		}
+	}
 	if full {
 		for _, name := range slices.Sorted(maps.Keys(r.Secrets)) {
-			if _, ok := s.Secrets[name]; !ok && r.Secrets[name].State == Active {
-				next.Secrets[name] = RegisteredSecret{r.Secrets[name].Secret, Retired}
+			if _, ok := s.Secrets[name]; !ok && next.Secrets[name].State == Active {
+				next.Secrets[name] = RegisteredSecret{Secret: r.Secrets[name].Secret, State: Retired}
 				changes.Retired = append(changes.Retired, name)
 			}
 		}
 	}
 	return next, changes, nil
+}
+
+// renames returns the name whose values secret name takes over when main
+// declares it as s does, or "" for none.
+func (r Registered) renames(s Shape, name string, secret Secret) (string, error) {
+	old, exists := r.Secrets[name]
+	from := ""
+	if source, ok := r.Secrets[secret.RenamedFrom]; ok && (!exists || old.State != Active || old.RenamedFrom != secret.RenamedFrom) {
+		from = secret.RenamedFrom
+		if source.RenamedTo != "" {
+			from = source.RenamedTo
+		}
+	}
+	if from == "" || from == name {
+		// Main goes back to an old name.
+		from = old.RenamedTo
+	}
+	if _, declared := s.Secrets[from]; declared {
+		return "", ErrOldName
+	}
+	return from, nil
+}
+
+// Resolve returns the name that has the values of secret, which is secret
+// itself unless it was renamed. pending is set for a new name that main has not
+// applied: whoever proposed it may not be allowed to read the old one.
+func (r Registered) Resolve(secret string) (name string, pending bool) {
+	s := r.Secrets[secret]
+	if s.RenamedTo != "" {
+		return s.RenamedTo, false
+	}
+	if from, ok := r.Secrets[s.RenamedFrom]; ok && s.State == Proposed {
+		if from.RenamedTo != "" {
+			return from.RenamedTo, true
+		}
+		return s.RenamedFrom, true
+	}
+	return secret, false
+}
+
+// Prune removes the retired secrets, except those in read and those that a kept
+// name stands for. It returns what is left and both lists of names.
+func (r Registered) Prune(read map[string]bool) (next Registered, pruned, kept []string) {
+	keep := map[string]bool{}
+	for name, secret := range r.Secrets {
+		if secret.State != Retired {
+			continue
+		}
+		if read[name] {
+			keep[name], keep[secret.RenamedTo] = true, true
+		}
+	}
+	next = r
+	next.Secrets = map[string]RegisteredSecret{}
+	for _, name := range slices.Sorted(maps.Keys(r.Secrets)) {
+		switch secret := r.Secrets[name]; {
+		case secret.State != Retired:
+			next.Secrets[name] = secret
+		case keep[name]:
+			next.Secrets[name] = secret
+			kept = append(kept, name)
+		default:
+			pruned = append(pruned, name)
+		}
+	}
+	return next, pruned, kept
 }
 
 // Writable returns the declaration of a secret that may be written in env.
@@ -360,8 +506,14 @@ func (r Registered) Writable(secret, env string) (Secret, error) {
 	if _, known := r.Environments[env]; !ok || !known {
 		return Secret{}, ErrUndeclared
 	}
+	if declared.RenamedTo != "" {
+		return Secret{}, ErrRenamed
+	}
 	if declared.State == Retired {
 		return Secret{}, ErrRetired
+	}
+	if _, pending := r.Resolve(secret); pending {
+		return Secret{}, ErrRenamePending
 	}
 	if _, ok := declared.NotApplicable[env]; ok {
 		return Secret{}, ErrNotApplicable
@@ -377,26 +529,45 @@ const (
 	StatusSet           Status = "set"
 	StatusUnset         Status = "unset"
 	StatusIncomplete    Status = "incomplete"
+	StatusExpiring      Status = "expiring" // or expired
+	StatusStale         Status = "stale"    // its rotation is overdue
 	StatusNotApplicable Status = "n/a"
 )
 
 // Statuses lists every Status.
 func Statuses() []Status {
-	return []Status{StatusSet, StatusUnset, StatusIncomplete, StatusNotApplicable}
+	return []Status{StatusSet, StatusUnset, StatusIncomplete, StatusExpiring, StatusStale, StatusNotApplicable}
 }
 
-// Status returns the status of a declared secret in env, given how many of its
-// fields the current version has, or -1 when there is no current version.
-func (r Registered) Status(secret, env string, fields int) Status {
+// ExpiringWithin is how long before its expiry date a value counts as expiring.
+const ExpiringWithin = 30 * 24 * time.Hour
+
+// Value is what a status needs to know about a current version. It says nothing
+// about the content.
+type Value struct {
+	Fields  int // how many of the declared fields it has
+	Created time.Time
+	Expires time.Time // zero for never
+}
+
+// Status returns the status of a declared secret in env, given its current
+// version, or nil when there is none. due is when an expiring value expires, or
+// when a stale one should have been rotated.
+func (r Registered) Status(secret, env string, value *Value, now time.Time) (status Status, due time.Time) {
 	declared := r.Secrets[secret]
 	if _, ok := declared.NotApplicable[env]; ok {
-		return StatusNotApplicable
+		return StatusNotApplicable, due
 	}
 	switch {
-	case fields < 0:
-		return StatusUnset
-	case fields < len(declared.Fields):
-		return StatusIncomplete
+	case value == nil:
+		return StatusUnset, due
+	case value.Fields < len(declared.Fields):
+		return StatusIncomplete, due
+	case !value.Expires.IsZero() && value.Expires.Before(now.Add(ExpiringWithin)):
+		return StatusExpiring, value.Expires
 	}
-	return StatusSet
+	if every, ok := ParsePeriod(declared.Rotate); ok && now.After(value.Created.Add(every)) {
+		return StatusStale, value.Created.Add(every)
+	}
+	return StatusSet, due
 }

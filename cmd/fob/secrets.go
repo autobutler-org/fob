@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -254,14 +253,21 @@ field and its value, and nothing is dropped.`,
 			} else {
 				fields[field] = string(trimNewline(input))
 			}
-			number, err := c.Put(ctx, a, fields, *expires, latest)
+			number, warnings, err := c.Put(ctx, a, fields, *expires, latest)
 			if err != nil {
 				return err
 			}
+			warn(s, "set", warnings)
 			fmt.Fprintf(s.out, "%s version %d is current\n", a, number)
 			return nil
 		}
 	})
+}
+
+func warn(s streams, name string, warnings []string) {
+	for _, warning := range warnings {
+		fmt.Fprintf(s.err, "fob %s: warning: %s\n", name, warning)
+	}
 }
 
 // existing returns the current fields of a secret and its latest version, 0
@@ -393,10 +399,11 @@ deleted. Nothing changes at the service the secret is for.`,
 			if err != nil {
 				return err
 			}
-			written, err := c.Put(ctx, a, secret.Fields, *expires, meta.Latest)
+			written, warnings, err := c.Put(ctx, a, secret.Fields, *expires, meta.Latest)
 			if err != nil {
 				return err
 			}
+			warn(s, "rollback", warnings)
 			fmt.Fprintf(s.out, "%s version %d is current, with the content of version %d\n", a, written, number)
 			return nil
 		}
@@ -469,13 +476,8 @@ service it is for.`,
 		yes := fs.Bool("yes", false, "do not ask before --destroy")
 		return func(ctx context.Context, s streams, c *client.Client, a store.Address, _ string) error {
 			if *destroy && !*yes {
-				if f, ok := s.in.(*os.File); !ok || !term.IsTerminal(int(f.Fd())) {
-					return errors.New("--destroy cannot be undone: pass --yes as well")
-				}
-				fmt.Fprintf(s.err, "Erase every version of %s for good? [y/N] ", a)
-				line, _ := bufio.NewReader(s.in).ReadString('\n')
-				if !strings.EqualFold(strings.TrimSpace(line), "y") {
-					return errors.New("nothing was erased: run this again and type y to go ahead")
+				if err := confirmErasing(ctx, s, fmt.Sprintf("Erase every version of %s for good?", a), "--destroy cannot be undone"); err != nil {
+					return err
 				}
 			}
 			if err := c.Delete(ctx, a, *destroy); err != nil {

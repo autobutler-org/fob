@@ -20,7 +20,12 @@ Commands:
   rollback              Make an older version current again.
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
+  status                Show which secrets are set in which environments.
   shape apply           Register the secrets that fob.yaml declares.
+  shape prune           Delete retired secrets that nobody reads any more.
+  env ls                List a project's environments.
+  env create            Make a temporary environment.
+  env rm                Delete a temporary environment.
   login                 Log in with a password, or as a job, pod or host.
   logout                End the session and forget the login.
   passwd                Change your password.

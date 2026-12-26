@@ -7,36 +7,54 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
-const countFields = `-- name: CountFields :many
-SELECT project, secret, environment, coalesce(field_count, 0)::integer AS field_count FROM secret_versions
-WHERE state = 'current' AND ($1::text = '' OR project = $1::text)
+const describeCurrent = `-- name: DescribeCurrent :many
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+       s.metadata, s.metadata_revision
+FROM store, secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE v.state = 'current' AND ($1::text = '' OR v.project = $1::text)
 `
 
-type CountFieldsRow struct {
-	Project     string
-	Secret      string
-	Environment string
-	FieldCount  int32
+type DescribeCurrentRow struct {
+	Store            Store
+	Project          string
+	Secret           string
+	Environment      string
+	FieldCount       int32
+	CreatedAt        time.Time
+	Metadata         []byte
+	MetadataRevision int64
 }
 
-// How many declared fields each current version has. An empty project means all
-// of them.
-func (q *Queries) CountFields(ctx context.Context, project string) ([]CountFieldsRow, error) {
-	rows, err := q.db.Query(ctx, countFields, project)
+// What a status needs of each current version, with the KEK that the metadata
+// is under. An empty project means all of them.
+func (q *Queries) DescribeCurrent(ctx context.Context, project string) ([]DescribeCurrentRow, error) {
+	rows, err := q.db.Query(ctx, describeCurrent, project)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []CountFieldsRow{}
+	items := []DescribeCurrentRow{}
 	for rows.Next() {
-		var i CountFieldsRow
+		var i DescribeCurrentRow
 		if err := rows.Scan(
+			&i.Store.Singleton,
+			&i.Store.ID,
+			&i.Store.KekID,
+			&i.Store.WrappedKek,
+			&i.Store.RootID,
+			&i.Store.CreatedAt,
+			&i.Store.WrappedSessionKey,
+			&i.Store.WrappedAuditKey,
 			&i.Project,
 			&i.Secret,
 			&i.Environment,
 			&i.FieldCount,
+			&i.CreatedAt,
+			&i.Metadata,
+			&i.MetadataRevision,
 		); err != nil {
 			return nil, err
 		}

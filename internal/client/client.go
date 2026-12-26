@@ -240,19 +240,20 @@ func (c *Client) Get(ctx context.Context, a store.Address, version int64) (Secre
 }
 
 // Put writes a new version, if cas is still the latest one. expires is its
-// expiry date, or zero.
-func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]string, expires time.Time, cas int64) (int64, error) {
+// expiry date, or zero. The server can warn about a value that it accepts.
+func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]string, expires time.Time, cas int64) (version int64, warnings []string, err error) {
 	var out struct {
 		Data struct {
 			Version int64 `json:"version"`
 		} `json:"data"`
+		Warnings []string `json:"warnings"`
 	}
 	in := map[string]any{"data": fields, "options": map[string]int64{"cas": cas}}
 	if !expires.IsZero() {
 		in["expires_at"] = expires
 	}
-	err := c.Do(ctx, http.MethodPost, dataPath(a), in, &out)
-	return out.Data.Version, err
+	err = c.Do(ctx, http.MethodPost, dataPath(a), in, &out)
+	return out.Data.Version, out.Warnings, err
 }
 
 // Metadata reads a secret's history and metadata.
@@ -297,6 +298,7 @@ type Shape struct {
 	Revision     int64                        `json:"revision"`
 	Commit       string                       `json:"commit"`
 	Environments map[string]shape.Environment `json:"environments"`
+	Previews     map[string]Preview           `json:"previews"`
 	Secrets      map[string]ShapeSecret       `json:"secrets"`
 }
 
@@ -304,6 +306,40 @@ type Shape struct {
 type ShapeSecret struct {
 	shape.RegisteredSecret
 	Values map[string]shape.Status `json:"values"`
+	// Due is when an expiring value expires, or a stale one's rotation was
+	// due.
+	Due map[string]time.Time `json:"due,omitempty"`
+	// SameAs lists, by protected environment, the others with the same value.
+	SameAs map[string][]string `json:"same_as,omitempty"`
+}
+
+// Environment is one environment of a project. Preview is nil for a permanent
+// one.
+type Environment struct {
+	Name      string   `json:"name"`
+	Protected bool     `json:"protected"`
+	Preview   *Preview `json:"preview,omitempty"`
+}
+
+// Preview says which environment a temporary one follows, and when it ends.
+type Preview struct {
+	From    string    `json:"from"`
+	Expires time.Time `json:"expires_at"`
+}
+
+// Pruned is what a prune deleted, and what it kept because someone reads it.
+type Pruned struct {
+	Pruned []struct {
+		Secret    string `json:"secret"`
+		Owner     string `json:"owner,omitempty"`
+		RenamedTo string `json:"renamed_to,omitempty"`
+	} `json:"pruned"`
+	Kept []struct {
+		Secret      string    `json:"secret"`
+		Environment string    `json:"environment"`
+		Reader      string    `json:"reader"`
+		ReadAt      time.Time `json:"read_at"`
+	} `json:"kept"`
 }
 
 // AppliedShape is the registered shape after an apply, and what that changed.
@@ -333,6 +369,45 @@ func (c *Client) ApplyShape(ctx context.Context, project string, s shape.Shape, 
 	}
 	err := c.Do(ctx, http.MethodPut, shapePath(project), map[string]any{"shape": s, "commit": commit}, &out)
 	return out.Data, err
+}
+
+// PruneShape deletes the retired secrets that nobody has read for 7 days.
+func (c *Client) PruneShape(ctx context.Context, project string) (Pruned, error) {
+	var out struct {
+		Data Pruned `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodPost, shapePath(project)+"/prune", nil, &out)
+	return out.Data, err
+}
+
+func environmentsPath(project string) string {
+	return "/v1/fob/projects/" + url.PathEscape(project) + "/environments"
+}
+
+// Environments lists the environments that the caller may see.
+func (c *Client) Environments(ctx context.Context, project string) ([]Environment, error) {
+	var out struct {
+		Data struct {
+			Environments []Environment `json:"environments"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, environmentsPath(project), nil, &out)
+	return out.Data.Environments, err
+}
+
+// CreatePreview makes a temporary environment that lasts for ttl, such as 7d.
+func (c *Client) CreatePreview(ctx context.Context, project, name, from, ttl string, copyValues bool) (Environment, error) {
+	out := struct {
+		Data Environment `json:"data"`
+	}{Environment{Preview: &Preview{}}}
+	in := map[string]any{"name": name, "from": from, "ttl": ttl, "copy": copyValues}
+	err := c.Do(ctx, http.MethodPost, environmentsPath(project), in, &out)
+	return out.Data, err
+}
+
+// DeletePreview deletes a temporary environment and its values.
+func (c *Client) DeletePreview(ctx context.Context, project, name string) error {
+	return c.Do(ctx, http.MethodDelete, environmentsPath(project)+"/"+url.PathEscape(name), nil, nil)
 }
 
 // Self describes the session in use.

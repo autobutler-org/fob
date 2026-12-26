@@ -17,11 +17,13 @@ UPDATE shapes SET revision = @revision, shape = @shape, updated_at = now() WHERE
 SELECT sqlc.embed(store), sqlc.embed(s) FROM store, shapes s
 WHERE @project::text = '' OR s.project = @project::text;
 
--- name: CountFields :many
--- How many declared fields each current version has. An empty project means all
--- of them.
-SELECT project, secret, environment, coalesce(field_count, 0)::integer AS field_count FROM secret_versions
-WHERE state = 'current' AND (@project::text = '' OR project = @project::text);
+-- name: DescribeCurrent :many
+-- What a status needs of each current version, with the KEK that the metadata
+-- is under. An empty project means all of them.
+SELECT sqlc.embed(store), v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+       s.metadata, s.metadata_revision
+FROM store, secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE v.state = 'current' AND (@project::text = '' OR v.project = @project::text);
 
 -- name: ListCurrent :many
 SELECT * FROM secret_versions

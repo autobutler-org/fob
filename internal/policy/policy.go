@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 )
 
@@ -80,7 +81,8 @@ const AnyProject = "*"
 type Rule struct {
 	Project string `yaml:"project"`
 	// Env lists environments by name, so a new one is closed until it is
-	// added here.
+	// added here. "previews" stands for every preview environment, which
+	// nothing else covers.
 	Env []string `yaml:"env,flow,omitempty"`
 	// Secrets limits the rule to these secrets. Empty means all of them.
 	Secrets []string `yaml:"secrets,flow,omitempty"`
@@ -156,12 +158,17 @@ func OfPerson(roles map[string]Role, username string) (Role, []string) {
 	return all, names
 }
 
-// Can reports whether the role allows verb on a.
+// Can reports whether the role allows verb on a. An address without a secret
+// stands for all of them, so one rule has to allow it with no list of secrets.
 func (r Role) Can(verb Verb, a store.Address) bool {
+	env := a.Environment
+	if shape.IsPreview(env) {
+		env = shape.Previews
+	}
 	return slices.ContainsFunc(r.Allow, func(rule Rule) bool {
 		return rule.Can >= verb &&
 			(rule.Project == AnyProject || rule.Project == a.Project) &&
-			slices.Contains(rule.Env, a.Environment) &&
+			slices.Contains(rule.Env, env) &&
 			(len(rule.Secrets) == 0 || slices.Contains(rule.Secrets, a.Secret))
 	})
 }
@@ -220,6 +227,9 @@ func (r Role) Validate() error {
 		for _, env := range rule.Env {
 			if !store.ValidName(env) {
 				fail("env %q is not an environment name; there is no wildcard, so that a new environment starts closed", env)
+			}
+			if shape.IsPreview(env) {
+				fail("env %q is a preview environment: use previews, which covers all of them", env)
 			}
 		}
 		for _, secret := range rule.Secrets {

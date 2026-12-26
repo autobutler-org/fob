@@ -3,7 +3,8 @@
 Every request to one of the API's routes leaves one entry: logins, denials, reads, checks, writes, deletes, shape changes and
 administration. The entry is written in the same transaction as what it describes. **If it cannot be written, the request
 fails and returns nothing.** The commands that work where the server runs, `fob admin`, `fob keys` and `fob audit`, leave
-one too when they succeed. Health checks, metrics and unknown addresses leave none.
+one too when they succeed. Health checks, metrics and unknown addresses leave none,
+and neither does the work a server does by itself, such as deleting an expired preview environment.
 
 ```sh
 fob audit --config /etc/fob/config.yaml             # the newest 100 entries, newest first
@@ -18,14 +19,14 @@ fob audit --config /etc/fob/config.yaml --verify    # exits 1 and names the firs
 | Field | Meaning |
 | --- | --- |
 | `id`, `time` | A number that grows, and Postgres's clock. A gap between numbers means nothing: a transaction that failed used it up |
-| `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify` |
+| `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`, `shape.prune`; `env.list`, `env.create`, `env.copy` (`env create --copy`), `env.delete`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify` |
 | `result`, `reason` | `ok`; or `denied`, `rejected`, `throttled` or `fault`, and why |
 | `method` | `password`, `github`, `kubernetes`, `host`, `admin` for a command where the server runs or its token, `none` without a valid login |
 | `subject` | A username; `acme/app run 812`, the repository and run ID of a GitHub job; `system:serviceaccount:quark:app`, a pod's service account; `web1 key ID` for a Linux host |
 | `role`, `session` | The role, or all of a person's, and the ID of the session, which is not its token |
 | `address` | Where the client connected from. Behind a load balancer this needs `proxy_protocol`, see [server.md](server.md) |
 | `project`, `secret`, `environment`, `version` | What it was about |
-| `target` | The account or session an administrator acted on |
+| `target` | The account or session an administrator acted on; for `env.create` and `env.copy`, the environment it follows; for a `read` or `check` by another name after a rename, the secret that has the value |
 | `trace_id` | The request's OpenTelemetry trace, also when nothing is exported |
 
 An entry never has a value, a field's name, a password, a code or a token. A username that has no account is left out,
