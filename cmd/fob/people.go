@@ -30,14 +30,23 @@ type savedLogin struct {
 	Username string    `json:"username"`
 	Token    string    `json:"token"`
 	Expires  time.Time `json:"expires"`
+	// Workload is set for a job or a pod, whose role is the limit on what a
+	// manifest can make it do. A person has to approve a manifest.
+	Workload bool `json:"workload,omitempty"`
 }
 
-func loginPath() (string, error) {
+// configDir is where the login and the approvals of this user are.
+func configDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("find where to keep the login (set HOME): %w", err)
 	}
-	return filepath.Join(dir, "fob", "login.json"), nil
+	return filepath.Join(dir, "fob"), nil
+}
+
+func loginPath() (string, error) {
+	dir, err := configDir()
+	return filepath.Join(dir, "login.json"), err
 }
 
 // readLogin returns the kept login. If server is not empty, the login must be
@@ -78,22 +87,27 @@ func readLogin(server string) (savedLogin, error) {
 	return login, nil
 }
 
-// save replaces the login file, readable by its owner only from the start.
 func (l savedLogin) save() error {
 	path, err := loginPath()
 	if err != nil {
 		return err
 	}
+	return savePrivate(path, l)
+}
+
+// savePrivate replaces the file at path with v as JSON, readable by its owner
+// only from the start.
+func savePrivate(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "login-*") // made with mode 0600
+	tmp, err := os.CreateTemp(dir, "new-*") // made with mode 0600
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	err = json.NewEncoder(tmp).Encode(l)
+	err = json.NewEncoder(tmp).Encode(v)
 	if err := errors.Join(err, tmp.Close()); err != nil {
 		return err
 	}
@@ -237,8 +251,8 @@ func loginClient() (*client.Client, string, error) {
 }
 
 // keep saves a login for the commands that follow, and says so.
-func keep(s streams, origin, who string, login client.Login) error {
-	if err := (savedLogin{origin, who, string(login.Token.Reveal()), login.Expires}).save(); err != nil {
+func keep(s streams, origin, who string, login client.Login, workload bool) error {
+	if err := (savedLogin{origin, who, string(login.Token.Reveal()), login.Expires, workload}).save(); err != nil {
 		return fmt.Errorf("keep the login (check the permissions of your config directory, or set XDG_CONFIG_HOME to one that can be written): %w", err)
 	}
 	fmt.Fprintf(s.out, "Logged in to %s as %s until %s.\n", origin, who, login.Expires.Local().Format("15:04"))
@@ -277,7 +291,7 @@ func logInWorkload(ctx context.Context, s streams, issuer, role, tokenFile, audi
 	if err != nil {
 		return err
 	}
-	return keep(s, origin, role, login)
+	return keep(s, origin, role, login, true)
 }
 
 func logIn(ctx context.Context, s streams, username string, setup bool) error {
@@ -314,7 +328,7 @@ func logIn(ctx context.Context, s streams, username string, setup bool) error {
 			return err
 		}
 	}
-	if err := keep(s, origin, username, login); err != nil {
+	if err := keep(s, origin, username, login, false); err != nil {
 		return err
 	}
 	if len(login.Roles) == 0 {

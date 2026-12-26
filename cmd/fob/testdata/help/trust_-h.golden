@@ -1,0 +1,22 @@
+$ fob trust -h
+exit 0
+--- stdout
+usage: fob trust
+
+Show the server, project, secrets, variables and files of the nearest fob.yaml,
+and ask whether your login may be used for them. 'fob run', 'fob export' and
+'fob shape apply' ask the same on a terminal. If any of it changes, they show
+the difference and ask again. Without a terminal they stop.
+
+An approval is for one directory and one server. A job or a pod that logs in
+with 'fob login --role' needs none. No value is read.
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

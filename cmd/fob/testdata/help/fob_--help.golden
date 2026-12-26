@@ -9,6 +9,9 @@ Usage:
   fob [-h | --help]
 
 Commands:
+  run                   Run a command with the secrets fob.yaml declares.
+  export                Print the declared variables for a shell to evaluate.
+  trust                 Approve what fob.yaml asks for.
   get                   Print a secret's value.
   set                   Write a new version of a secret.
   ls                    List the secrets in a project.
@@ -37,6 +40,7 @@ Commands:
   keys rotate           Replace the key-encryption key and rewrap everything under it.
   keys new-session-key  End every session and replace the key that authenticates them.
   migrate               Create or update the database schema.
+  completion            Print a completion script for bash or zsh.
   version               Print the version stamped into this binary.
 
 Run 'fob <command> --help' for a command's usage.

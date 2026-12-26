@@ -14,6 +14,8 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+
+	"golang.org/x/term"
 )
 
 // Stamped at build time by the Makefile with -ldflags "-X main.version=...".
@@ -45,9 +47,23 @@ An unstamped build reports dev.`,
 	}
 }
 
+// interruptible returns a context that SIGINT and SIGTERM end, unless this
+// process was started to ignore them.
+func interruptible(ctx context.Context) (context.Context, context.CancelFunc) {
+	signals := notIgnored(os.Interrupt, syscall.SIGTERM)
+	if len(signals) == 0 {
+		return context.WithCancel(ctx) // no signals would mean all of them
+	}
+	return signal.NotifyContext(ctx, signals...)
+}
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := dispatch(ctx, os.Args[1:], streams{in: os.Stdin, out: os.Stdout, err: os.Stderr})
+	ctx, stop := interruptible(context.Background())
+	s := streams{in: os.Stdin, out: os.Stdout, err: os.Stderr}
+	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stderr.Fd())) {
+		s.tty = os.Stdin
+	}
+	code := dispatch(ctx, os.Args[1:], s)
 	stop()
 	os.Exit(code)
 }
