@@ -133,7 +133,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]ListSessionsRow, error) {
 }
 
 const readSession = `-- name: ReadSession :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, sessions.id, sessions.method, sessions.identity, sessions.role, sessions.created_at, sessions.expires_at, sessions.mac FROM store, sessions
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, sessions.id, sessions.method, sessions.identity, sessions.role, sessions.created_at, sessions.expires_at, sessions.mac FROM store, sessions
 WHERE sessions.id = $1 AND sessions.expires_at > now()
 `
 
@@ -154,6 +154,7 @@ func (q *Queries) ReadSession(ctx context.Context, id string) (ReadSessionRow, e
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.Session.ID,
 		&i.Session.Method,
 		&i.Session.Identity,
@@ -166,7 +167,7 @@ func (q *Queries) ReadSession(ctx context.Context, id string) (ReadSessionRow, e
 }
 
 const readStoreAndClock = `-- name: ReadStoreAndClock :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, now()::timestamptz AS now FROM store
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, now()::timestamptz AS now FROM store
 `
 
 type ReadStoreAndClockRow struct {
@@ -187,6 +188,7 @@ func (q *Queries) ReadStoreAndClock(ctx context.Context) (ReadStoreAndClockRow, 
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.Now,
 	)
 	return i, err

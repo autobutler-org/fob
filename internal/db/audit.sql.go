@@ -11,7 +11,7 @@ import (
 )
 
 const beginAuditEntry = `-- name: BeginAuditEntry :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, clock_timestamp()::timestamptz AS now, nextval('audit_entries_id_seq')::bigint AS id FROM store
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, clock_timestamp()::timestamptz AS now, nextval('audit_entries_id_seq')::bigint AS id FROM store
 `
 
 type BeginAuditEntryRow struct {
@@ -34,6 +34,7 @@ func (q *Queries) BeginAuditEntry(ctx context.Context) (BeginAuditEntryRow, erro
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.Now,
 		&i.ID,
 	)
@@ -226,7 +227,7 @@ func (q *Queries) InsertSeal(ctx context.Context, arg InsertSealParams) error {
 }
 
 const leaseAuditState = `-- name: LeaseAuditState :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, audit_state.singleton, audit_state.sealed, audit_state.sealed_at, audit_state.sealed_mac, audit_state.expired, audit_state.expired_at, audit_state.expired_mac, audit_state.mac, clock_timestamp()::timestamptz AS now FROM store, audit_state
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, audit_state.singleton, audit_state.sealed, audit_state.sealed_at, audit_state.sealed_mac, audit_state.expired, audit_state.expired_at, audit_state.expired_mac, audit_state.mac, clock_timestamp()::timestamptz AS now FROM store, audit_state
 FOR UPDATE OF audit_state SKIP LOCKED
 `
 
@@ -249,6 +250,7 @@ func (q *Queries) LeaseAuditState(ctx context.Context) (LeaseAuditStateRow, erro
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.AuditState.Singleton,
 		&i.AuditState.Sealed,
 		&i.AuditState.SealedAt,
@@ -448,7 +450,7 @@ func (q *Queries) ListUnsealedEntries(ctx context.Context, arg ListUnsealedEntri
 }
 
 const readAuditState = `-- name: ReadAuditState :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, audit_state.singleton, audit_state.sealed, audit_state.sealed_at, audit_state.sealed_mac, audit_state.expired, audit_state.expired_at, audit_state.expired_mac, audit_state.mac FROM store, audit_state
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, audit_state.singleton, audit_state.sealed, audit_state.sealed_at, audit_state.sealed_mac, audit_state.expired, audit_state.expired_at, audit_state.expired_mac, audit_state.mac FROM store, audit_state
 `
 
 type ReadAuditStateRow struct {
@@ -468,6 +470,7 @@ func (q *Queries) ReadAuditState(ctx context.Context) (ReadAuditStateRow, error)
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.AuditState.Singleton,
 		&i.AuditState.Sealed,
 		&i.AuditState.SealedAt,

@@ -69,7 +69,8 @@ func newSite(t *testing.T) *site {
 	}
 	cert, key := tlstest.Write(t, dir)
 	s := &site{databaseURL: databaseURL, pool: pool, store: st, client: trust(t, cert), cost: password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}, cfg: config.Config{
-		Listen: "127.0.0.1:0", MetricsListen: "127.0.0.1:0", TLS: config.TLS{Cert: cert, Key: key},
+		Development: true,
+		Listen:      "127.0.0.1:0", MetricsListen: "127.0.0.1:0", TLS: config.TLS{Cert: cert, Key: key},
 		Database: config.Database{URLFile: filepath.Join(dir, "database-url"), Pool: 4},
 		RootKeys: []string{filepath.Join(dir, "root.key")},
 		Roles: map[string]policy.Role{

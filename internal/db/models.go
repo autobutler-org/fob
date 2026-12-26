@@ -60,8 +60,9 @@ type AuditState struct {
 }
 
 type Job struct {
-	Name  string
-	RanAt time.Time
+	Name        string
+	RanAt       time.Time
+	LeasedUntil time.Time
 }
 
 type LoginLimit struct {
@@ -137,4 +138,5 @@ type Store struct {
 	CreatedAt         time.Time
 	WrappedSessionKey []byte
 	WrappedAuditKey   []byte
+	RotationPaused    bool
 }

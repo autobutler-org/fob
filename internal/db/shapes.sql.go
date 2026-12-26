@@ -11,7 +11,7 @@ import (
 )
 
 const describeCurrent = `-- name: DescribeCurrent :many
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
        s.metadata, s.metadata_revision
 FROM store, secret_versions v JOIN secrets s USING (project, secret, environment)
 WHERE v.state = 'current' AND ($1::text = '' OR v.project = $1::text)
@@ -48,6 +48,7 @@ func (q *Queries) DescribeCurrent(ctx context.Context, project string) ([]Descri
 			&i.Store.CreatedAt,
 			&i.Store.WrappedSessionKey,
 			&i.Store.WrappedAuditKey,
+			&i.Store.RotationPaused,
 			&i.Project,
 			&i.Secret,
 			&i.Environment,
@@ -151,7 +152,7 @@ func (q *Queries) LockShapeForWrite(ctx context.Context, project string) (LockSh
 }
 
 const readShapes = `-- name: ReadShapes :many
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, s.project, s.revision, s.shape, s.updated_at FROM store, shapes s
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, s.project, s.revision, s.shape, s.updated_at FROM store, shapes s
 WHERE $1::text = '' OR s.project = $1::text
 `
 
@@ -179,6 +180,7 @@ func (q *Queries) ReadShapes(ctx context.Context, project string) ([]ReadShapesR
 			&i.Store.CreatedAt,
 			&i.Store.WrappedSessionKey,
 			&i.Store.WrappedAuditKey,
+			&i.Store.RotationPaused,
 			&i.Shape.Project,
 			&i.Shape.Revision,
 			&i.Shape.Shape,

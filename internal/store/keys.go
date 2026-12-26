@@ -106,9 +106,6 @@ func Init(ctx context.Context, pool *pgxpool.Pool, root envelope.RootKey) (creat
 	if err != nil {
 		return false, err
 	}
-	sealNew := func(p envelope.Purpose, storeID string) ([]byte, error) {
-		return envelope.Seal(root.Key, rootBinding(p, storeID, root.ID), envelope.NewKey().Reveal())
-	}
 	s := &Store{pool: pool, roots: []envelope.RootKey{root}}
 	err = pgx.BeginTxFunc(ctx, pool, readCommitted, func(tx pgx.Tx) error {
 		q := db.New(tx)
@@ -124,26 +121,8 @@ func Init(ctx context.Context, pool *pgxpool.Pool, root envelope.RootKey) (creat
 		if _, err := s.openKEK(row); err != nil {
 			return err
 		}
-		if row.WrappedSessionKey == nil {
-			sealed, err := sealNew(envelope.PurposeSessionKey, row.ID)
-			if err != nil {
-				return err
-			}
-			if err := q.SetSessionKey(ctx, sealed); err != nil {
-				return err
-			}
-		}
-		if row.WrappedAuditKey != nil {
-			return nil
-		}
-		sealed, err := sealNew(envelope.PurposeAuditKey, row.ID)
-		if err != nil {
-			return err
-		}
-		if err := q.SetAuditKey(ctx, sealed); err != nil {
-			return err
-		}
-		if err := s.beginAudit(ctx, q); err != nil {
+		added, err := s.addMissingKeys(ctx, q, row)
+		if err != nil || !added {
 			return err
 		}
 		return s.record(ctx, q, Operator("key.init"))
@@ -152,6 +131,32 @@ func Init(ctx context.Context, pool *pgxpool.Pool, root envelope.RootKey) (creat
 		return false, err
 	}
 	return created, nil
+}
+
+// addMissingKeys makes the session key and the audit key that a store made by
+// an earlier release lacks. It reports whether it began an audit log. The caller
+// holds row FOR UPDATE.
+func (s *Store) addMissingKeys(ctx context.Context, q *db.Queries, row db.Store) (begun bool, err error) {
+	if row.WrappedSessionKey == nil {
+		sealed, err := s.wrapUnderRoot(envelope.PurposeSessionKey, row.ID, row.RootID, envelope.NewKey())
+		if err != nil {
+			return false, err
+		}
+		if err := q.SetSessionKey(ctx, sealed); err != nil {
+			return false, err
+		}
+	}
+	if row.WrappedAuditKey != nil {
+		return false, nil
+	}
+	sealed, err := s.wrapUnderRoot(envelope.PurposeAuditKey, row.ID, row.RootID, envelope.NewKey())
+	if err != nil {
+		return false, err
+	}
+	if err := q.SetAuditKey(ctx, sealed); err != nil {
+		return false, err
+	}
+	return true, s.beginAudit(ctx, q)
 }
 
 // ReplaceSessionKey ends every session and makes a new key to authenticate the

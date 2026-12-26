@@ -325,7 +325,7 @@ func (q *Queries) LockSecret(ctx context.Context, arg LockSecretParams) (LockSec
 }
 
 const lockStoreForKeyChange = `-- name: LockStoreForKeyChange :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store FOR UPDATE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key, rotation_paused FROM store FOR UPDATE
 `
 
 func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
@@ -340,12 +340,13 @@ func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
 		&i.WrappedAuditKey,
+		&i.RotationPaused,
 	)
 	return i, err
 }
 
 const lockStoreForWrite = `-- name: LockStoreForWrite :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store FOR SHARE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key, rotation_paused FROM store FOR SHARE
 `
 
 // Held until the write commits, so no key change can happen in between. A write
@@ -363,12 +364,13 @@ func (q *Queries) LockStoreForWrite(ctx context.Context) (Store, error) {
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
 		&i.WrappedAuditKey,
+		&i.RotationPaused,
 	)
 	return i, err
 }
 
 const readMetadata = `-- name: ReadMetadata :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, s.metadata, s.metadata_revision
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, s.metadata, s.metadata_revision
 FROM store, secrets s
 WHERE s.project = $1 AND s.secret = $2 AND s.environment = $3
 `
@@ -397,6 +399,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.Metadata,
 		&i.MetadataRevision,
 	)
@@ -404,7 +407,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 }
 
 const readStore = `-- name: ReadStore :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key, rotation_paused FROM store
 `
 
 func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
@@ -419,12 +422,13 @@ func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
 		&i.WrappedAuditKey,
+		&i.RotationPaused,
 	)
 	return i, err
 }
 
 const readVersion = `-- name: ReadVersion :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
 FROM store, secret_versions v
 WHERE v.project = $1 AND v.secret = $2 AND v.environment = $3
   AND CASE WHEN $4::bigint = 0 THEN v.state = 'current' ELSE v.version = $4::bigint END
@@ -461,6 +465,7 @@ func (q *Queries) ReadVersion(ctx context.Context, arg ReadVersionParams) (ReadV
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.SecretVersion.Project,
 		&i.SecretVersion.Secret,
 		&i.SecretVersion.Environment,

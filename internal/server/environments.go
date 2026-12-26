@@ -176,6 +176,7 @@ func (s *Server) work(ctx context.Context, log *slog.Logger) {
 	defer tick.Stop()
 	for {
 		s.workOnce(ctx, log)
+		s.backUp(ctx, log)
 		select {
 		case <-ctx.Done():
 			return
