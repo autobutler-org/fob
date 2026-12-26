@@ -1,0 +1,19 @@
+$ fob session ls -h
+exit 0
+--- stdout
+usage: fob session ls [flags]
+
+List every session that has not ended. It needs a role with accounts: true.
+
+Flags:
+  --json
+      print JSON
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

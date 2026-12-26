@@ -59,7 +59,9 @@ tls: {cert: ` + cert + `, key: ` + key + `}
 database: {url_file: ` + urlFile + `}
 root_keys: [` + root + `]
 roles:
+  administrators: {people: [sam], accounts: true}
   developers:
+    people: [dana]
     allow:
       - {project: demo, env: [dev], can: write}
       - {project: demo, env: [prod], can: check}

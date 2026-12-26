@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/policy"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -367,7 +368,7 @@ func TestCanaries(t *testing.T) {
 	query.Set("application_name", "canary-database-url")
 	parsed.RawQuery = query.Encode()
 	site.useDatabase(t, parsed.String())
-	site.cfg.Roles["canary-role"] = site.cfg.Roles["admin"]
+	site.cfg.Roles["canary-role"] = policy.Role{Allow: site.cfg.Roles["admin"].Allow, Accounts: true}
 	s := site.start(t)
 
 	issue := func(role string) string {
@@ -377,18 +378,26 @@ func TestCanaries(t *testing.T) {
 		}
 		return string(token.Reveal())
 	}
+	code, _, err := site.store.AddAccount(t.Context(), "canary-user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const canaryPassword = "canary-password-1"
+	set := s.want(t, 200, "POST", "/v1/fob/login", "", `{"username":"canary-user","setup_code":"`+string(code.Reveal())+`","new_password":"`+canaryPassword+`"}`)
+	person := set.token(t)
 	token, denied, ended := issue("canary-role"), issue("check"), issue("dev")
 	s.want(t, 204, "POST", "/v1/auth/token/revoke-self", ended, "")
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjYW5hcnktand0In0.Y2FuYXJ5LXNpZ25hdHVyZQ"
 	markers := []string{
 		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-identity", "canary-role",
-		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", token, denied, ended, jwt,
+		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
+		string(code.Reveal()), person, token, denied, ended, jwt,
 	}
 
 	// route patterns, the way the mux matches them, seen so far
 	seen := map[string]bool{}
 	var failures strings.Builder
-	fill := strings.NewReplacer("{project}", "canary-project", "{secret}", "canary-secret", "{environment}", "dev")
+	fill := strings.NewReplacer("{project}", "canary-project", "{secret}", "canary-secret", "{environment}", "dev", "{username}", "canary-user", "{id}", "canary-id")
 	send := func(pattern, auth, body string) reply {
 		method, path, _ := strings.Cut(pattern, " ")
 		seen[pattern] = true
@@ -400,7 +409,23 @@ func TestCanaries(t *testing.T) {
 		}
 		return got
 	}
-	good := `{"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"}}`
+	good := `{"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
+		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough"}`
+	// Every way a login can go, some of them over the limit.
+	for _, body := range []string{
+		`{"username":"canary-user","password":"canary-password-1"}`,
+		`{"username":"canary-user","password":"canary-password-wrong"}`,
+		`{"username":"canary-user","setup_code":"canary-code","new_password":"canary-password-3 long"}`,
+		`{"username":"canary-user","setup_code":"canary-code","new_password":"canary-pass"}`,
+		`{"username":"canary-password-1","password":"canary-user"}`,
+	} {
+		for range 7 {
+			send(loginRoute, "", body)
+		}
+	}
+	for _, r := range routes() {
+		send(r.pattern, person, good)
+	}
 	everyRoute := func(auth, body string) {
 		for _, r := range routes() {
 			if !strings.Contains(r.pattern, "revoke-self") || auth != token {
@@ -422,6 +447,7 @@ func TestCanaries(t *testing.T) {
 	for _, sql := range []string{
 		`UPDATE secret_versions SET fields = '\x00' WHERE state = 'current'`,
 		`ALTER TABLE secrets RENAME TO gone`,
+		`ALTER TABLE accounts RENAME TO gone_accounts`,
 		`ALTER TABLE sessions RENAME TO gone_too`,
 	} {
 		if _, err := site.pool.Exec(t.Context(), sql); err != nil {

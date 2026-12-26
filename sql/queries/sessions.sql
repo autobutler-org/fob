@@ -19,3 +19,11 @@ DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at <= no
 
 -- name: DeleteAllSessions :execrows
 DELETE FROM sessions;
+
+-- name: DeleteSessionsOf :execrows
+-- Ends the sessions of one identity, but for the one named keep.
+DELETE FROM sessions WHERE method = @method AND identity = @identity AND id <> @keep;
+
+-- name: ListSessions :many
+SELECT id, method, identity, role, created_at, expires_at FROM sessions
+WHERE expires_at > now() ORDER BY identity, created_at;

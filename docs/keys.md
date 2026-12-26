@@ -4,6 +4,7 @@
 root key       32 random bytes in a file, never in the database
  ├─ session key random; in the store row, encrypted by the root key; authenticates sessions
  └─ KEK        random, one at a time; in the store row, encrypted by the root key
+     ├─ password hashes
      ├─ data key   random, one per secret version; encrypted by the KEK
      │   └─ the version's fields
      └─ each secret's metadata
@@ -16,7 +17,7 @@ Each ciphertext is bound to the store, its purpose, project, secret, environment
 any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
 back an old copy of rows that belong together.
 
-A session's row is authenticated with the session key and the secret half of its token, which is never stored. Someone who
+A setup code and a session are not stored, only an HMAC of each under the session key. A session's row is authenticated with the session key and the secret half of its token, which is never stored. Someone who
 can only write to the database cannot create a session, change its role or extend it.
 
 ## Set up
@@ -38,7 +39,7 @@ The file must be readable only by its owner. Kubernetes mounts a secret group-re
 
 ## Change the KEK
 
-`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key and all metadata in one
+`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata and the password hashes in one
 transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
 
 ## Change the root key

@@ -41,6 +41,7 @@ const (
 	PurposeMetadata Purpose = "metadata"
 
 	PurposeSessionKey Purpose = "session-key"
+	PurposePassword   Purpose = "password-hash"
 )
 
 // Binding is the place a ciphertext belongs. It is authenticated with the

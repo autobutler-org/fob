@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/hybridtls"
 	"github.com/autobutler-org/fob/internal/hybridtls/tlstest"
+	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
@@ -36,6 +39,8 @@ type site struct {
 	pool        *pgxpool.Pool
 	store       *store.Store // for issuing sessions, as `fob admin token` does
 	client      *http.Client
+	cost        password.Params
+	hashes      atomic.Int64 // that any of the servers were asked for
 }
 
 func newSite(t *testing.T) *site {
@@ -54,13 +59,17 @@ func newSite(t *testing.T) *site {
 		t.Fatal(err)
 	}
 	cert, key := tlstest.Write(t, dir)
-	s := &site{databaseURL: databaseURL, pool: pool, store: st, client: trust(t, cert), cfg: config.Config{
+	s := &site{databaseURL: databaseURL, pool: pool, store: st, client: trust(t, cert), cost: password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}, cfg: config.Config{
 		Listen: "127.0.0.1:0", MetricsListen: "127.0.0.1:0", TLS: config.TLS{Cert: cert, Key: key},
 		Database: config.Database{URLFile: filepath.Join(dir, "database-url"), Pool: 4},
 		RootKeys: []string{filepath.Join(dir, "root.key")},
 		Roles: map[string]policy.Role{
 			"admin": {Allow: []policy.Rule{{Project: "*", Env: []string{"dev", "staging", "prod"}, Can: policy.Write}}},
 			"dev":   {Allow: []policy.Rule{{Project: "demo", Env: []string{"dev"}, Can: policy.Write}}},
+			"ops":   {People: []string{"sam"}, Accounts: true},
+			"developers": {People: []string{"dana", "canary-user"}, Allow: []policy.Rule{
+				{Project: "demo", Env: []string{"dev"}, Can: policy.Write}, {Project: "demo", Env: []string{"prod"}, Can: policy.Check},
+			}},
 			"check": {Allow: []policy.Rule{{Project: "demo", Env: []string{"prod"}, Can: policy.Check}}},
 		},
 	}}
@@ -119,7 +128,11 @@ func (s *site) start(t *testing.T) *running {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ready, done := make(chan net.Addr, 1), make(chan error, 1)
-	go func() { done <- Run(ctx, s.cfg, tel, func(a net.Addr) { ready <- a }) }()
+	hasher := password.New(s.cost, func(ctx context.Context, wait time.Duration, ok bool) {
+		s.hashes.Add(1)
+		tel.HashWait(ctx, wait, ok)
+	})
+	go func() { done <- run(ctx, s.cfg, tel, hasher, func(a net.Addr) { ready <- a }) }()
 	stop := sync.OnceValue(func() error { cancel(); return <-done })
 	select {
 	case a := <-ready:
@@ -282,3 +295,55 @@ func eventually(t *testing.T, what string, ok func() bool) {
 }
 
 var classicalOnly = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+
+// token returns the session token in the answer to a login.
+func (r reply) token(t *testing.T) string {
+	t.Helper()
+	var out struct {
+		Auth struct {
+			Token string `json:"client_token"`
+		} `json:"auth"`
+	}
+	if err := json.Unmarshal([]byte(r.body), &out); err != nil || out.Auth.Token == "" {
+		t.Fatalf("no token in %d %s", r.status, r.body)
+	}
+	return out.Auth.Token
+}
+
+// from returns r as seen by a client at address, by way of a load balancer.
+func (r *running) from(t *testing.T, address string) *running {
+	t.Helper()
+	client := trust(t, r.cfg.TLS.Cert)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("not a transport")
+	}
+	transport.DialContext = func(ctx context.Context, network, to string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, to)
+		if err == nil {
+			_, err = fmt.Fprintf(conn, "PROXY TCP4 %s 127.0.0.1 1000 8443\r\n", address)
+		}
+		return conn, err
+	}
+	other := *r
+	other.site = &site{cfg: r.cfg, client: client}
+	return &other
+}
+
+// person creates an account with a password and returns a session for it.
+func (r *running) person(t *testing.T, username, pw string) string {
+	t.Helper()
+	code, _, err := r.store.AddAccount(t.Context(), username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.want(t, 200, "POST", "/v1/fob/login", "", setupBody(username, string(code.Reveal()), pw)).token(t)
+}
+
+func setupBody(username, code, pw string) string {
+	return fmt.Sprintf(`{"username":%q,"setup_code":%q,"new_password":%q}`, username, code, pw)
+}
+
+func loginBody(username, pw string) string {
+	return fmt.Sprintf(`{"username":%q,"password":%q}`, username, pw)
+}

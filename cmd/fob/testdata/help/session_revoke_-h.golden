@@ -1,0 +1,20 @@
+$ fob session revoke -h
+exit 0
+--- stdout
+usage: fob session revoke [flags] [<session>]
+
+End one session from 'fob session ls', or every session of one person with
+--user. It needs a role with accounts: true.
+
+Flags:
+  --user USERNAME
+      end every session of this username
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

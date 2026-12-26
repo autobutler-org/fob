@@ -70,6 +70,55 @@ func (b *ReencryptMetadataBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const reencryptPassword = `-- name: ReencryptPassword :batchexec
+UPDATE accounts SET password = $1 WHERE username = $2
+`
+
+type ReencryptPasswordBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReencryptPasswordParams struct {
+	Password []byte
+	Username string
+}
+
+func (q *Queries) ReencryptPassword(ctx context.Context, arg []ReencryptPasswordParams) *ReencryptPasswordBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Password,
+			a.Username,
+		}
+		batch.Queue(reencryptPassword, vals...)
+	}
+	br := q.db.SendBatch(ctx, batch)
+	return &ReencryptPasswordBatchResults{br, len(arg), false}
+}
+
+func (b *ReencryptPasswordBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReencryptPasswordBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const rewrapKey = `-- name: RewrapKey :batchexec
 UPDATE secret_versions SET kek_id = $1, wrapped_key = $2
 WHERE project = $3 AND secret = $4 AND environment = $5 AND version = $6

@@ -1,0 +1,24 @@
+$ fob login -h
+exit 0
+--- stdout
+usage: fob login [flags] [<username>]
+
+Log in to the server in FOB_SERVER, or the one of the last login, and keep the
+session for the commands that follow. It lasts 8 hours.
+
+With --setup, use the one-time code an operator gave you to choose your
+password. Without a terminal, each answer is read from a line of standard
+input. A password is never an argument.
+
+Flags:
+  --setup
+      choose a password with a setup code
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

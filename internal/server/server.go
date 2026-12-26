@@ -22,13 +22,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/account"
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/hybridtls"
+	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pires/go-proxyproto"
 )
 
 const (
@@ -45,6 +48,7 @@ type Server struct {
 	store     *store.Store
 	pool      *pgxpool.Pool
 	roles     map[string]policy.Role
+	accounts  account.Service
 	telemetry *telemetry.Telemetry
 	stopping  atomic.Bool
 	health    health
@@ -53,7 +57,11 @@ type Server struct {
 // Run serves the API and the metrics as cfg says until ctx ends, then lets
 // the requests in progress finish. It calls ready with the API's address once
 // it listens.
-func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready func(net.Addr)) (err error) {
+func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready func(net.Addr)) error {
+	return run(ctx, cfg, tel, password.New(password.Standard, tel.HashWait), ready)
+}
+
+func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hasher *password.Hasher, ready func(net.Addr)) (err error) {
 	log := tel.Logger()
 	defer func() {
 		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
@@ -81,12 +89,21 @@ func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
-	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel}
+	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel, accounts: account.Service{Store: st, Hasher: hasher}}
 
 	var listen net.ListenConfig
 	api, err := listen.Listen(ctx, "tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("listen (set listen in the config to a free address): %w", err)
+	}
+	if len(cfg.ProxyProtocol) > 0 {
+		// Others' headers are read and ignored, so nobody can pick the address
+		// their failed logins count under.
+		trusted, err := proxyproto.PolicyFromRanges(cfg.ProxyProtocol, proxyproto.USE, proxyproto.IGNORE)
+		if err != nil {
+			return errors.Join(fmt.Errorf("proxy_protocol: %w", err), api.Close())
+		}
+		api = &proxyproto.Listener{Listener: api, ConnPolicy: trusted, ReadHeaderTimeout: 10 * time.Second}
 	}
 	metrics, err := listen.Listen(ctx, "tcp", cfg.MetricsListen)
 	if err != nil {

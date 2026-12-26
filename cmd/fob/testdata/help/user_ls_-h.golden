@@ -1,0 +1,19 @@
+$ fob user ls -h
+exit 0
+--- stdout
+usage: fob user ls [flags]
+
+List every account, its state and its roles. It needs a role with accounts: true.
+
+Flags:
+  --json
+      print JSON
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

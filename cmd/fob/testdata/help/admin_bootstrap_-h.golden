@@ -1,0 +1,15 @@
+$ fob admin bootstrap -h
+exit 0
+--- stdout
+usage: fob admin bootstrap [flags] <username>
+
+Create an account that the server config lets manage accounts, or reset it if it
+exists, and print a one-time setup code. It uses the database and the root key
+directly, so it also works when everyone is locked out.
+
+The administrator then runs 'fob login --setup'.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+--- stderr
