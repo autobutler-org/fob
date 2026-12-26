@@ -87,7 +87,7 @@ func answerFor(ctx context.Context, err error) answer {
 		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route", 0}},
 		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry", 0}},
 		{store.ErrInvalid, answer{http.StatusBadRequest, rejected, "", "not accepted: names are 1 to 63 lowercase letters, digits, dots, dashes or underscores; a version needs at least one field and at most 64 KiB; versions start at 1", 0}},
-		{errBadRequest, answer{http.StatusBadRequest, rejected, "", "the request is not valid: send UTF-8 JSON whose values are strings", 0}},
+		{errBadRequest, answer{http.StatusBadRequest, rejected, "", "the request is not valid: send UTF-8 JSON whose values are strings, and no cas below 0", 0}},
 		{errTooLarge, answer{http.StatusRequestEntityTooLarge, rejected, "", "the request is over 128 KiB", 0}},
 		{errStopping, answer{http.StatusServiceUnavailable, fault, "stopping", "this server is stopping: try again", time.Second}},
 		{envelope.ErrOpen, answer{http.StatusInternalServerError, fault, "decrypt", "stored data does not decrypt: tell whoever runs the server", 0}},

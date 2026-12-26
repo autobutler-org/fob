@@ -13,12 +13,16 @@ root key       32 random bytes in a file, never in the database
 ```
 
 Everything is AES-256-GCM with random nonces. Fob encrypts before it talks to Postgres, so the database, its log and its
-backups hold only ciphertext, plus names, version numbers, states, dates and how many fields a version has, which are
-not encrypted.
+backups hold only ciphertext, plus what is not encrypted: names of secrets, projects, environments and people, version
+numbers, states, dates, how many fields a version has, and [the audit log](audit.md). The length of a ciphertext gives
+away the length of the values in it.
 
 Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied
-to any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
-back an old copy of rows that belong together.
+to any other place does not open. Someone who can edit the database can still do this without being detected:
+
+- delete rows, or put back an old copy of rows that belong together
+- make another version of a secret the current one, because a version's state is not authenticated
+- change dates and field counts, and delete the counts of failed logins
 
 A setup code and a session are not stored, only an HMAC of each under the session key. A session's row is authenticated
 with the session key and the secret half of its token, which is never stored. Someone who can only write to the database

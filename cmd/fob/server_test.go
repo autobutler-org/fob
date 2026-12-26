@@ -222,6 +222,16 @@ func TestSecretsFromTheCommandLine(t *testing.T) {
 	if _, errOut := fob(t, 2, dev, "", "set", "demo/db/dev", "sup3rsecret"); strings.Contains(errOut, "sup3rsecret") || !strings.Contains(errOut, "shell history") {
 		t.Errorf("a value as an argument: %s", errOut)
 	}
+	// Written like 'fob meta' takes its changes. The value must not be repeated,
+	// for example into the log of a CI job.
+	for _, arg := range []string{"demo/db/dev=sup3rsecret", "demo/db=sup3rsecret/dev", "demo/pg/dev#password=sup3rsecret"} {
+		if _, errOut := fob(t, 2, dev, "x", "set", arg); strings.Contains(errOut, "sup3rsecret") || !strings.Contains(errOut, "shell history") {
+			t.Errorf("set %s = %s", arg, errOut)
+		}
+	}
+	// JSON would turn these bytes into others, and store those.
+	fob(t, 1, dev, "\xff\xfe", "set", "demo/db/dev")
+	fob(t, 1, dev, "{\"value\":\"\xff\xfe\"}", "set", "--json", "demo/db/dev")
 	fob(t, 1, dev, "", "set", "demo/db/dev")
 
 	// Fields.

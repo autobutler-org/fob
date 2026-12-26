@@ -16,6 +16,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/redact"
@@ -117,6 +118,9 @@ func projectOr(flagValue string) string {
 
 // parseAddress reads [PROJECT/]SECRET/ENV[#FIELD].
 func parseAddress(arg, project string) (a store.Address, field string, err error) {
+	if strings.Contains(arg, "=") { // not quoted: what follows is probably a value
+		return a, "", errors.New("an address has no = in it: use SECRET/ENV, PROJECT/SECRET/ENV, or either with #FIELD. A value is never an argument, because that stays in your shell history. If this one was a real secret, replace it")
+	}
 	path, field, hasField := strings.Cut(arg, "#")
 	parts := strings.Split(path, "/")
 	if len(parts) == 2 {
@@ -244,6 +248,9 @@ field and its value, and nothing is dropped.`,
 			input, err := readSecret(s, "Value: ")
 			if err != nil {
 				return err
+			}
+			if !utf8.Valid(input) { // encoding/json would change it without an error
+				return errors.New("the value is not UTF-8 text: encode binary data first, for example with base64")
 			}
 			if *asJSON {
 				fields = nil
