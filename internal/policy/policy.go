@@ -161,16 +161,25 @@ func OfPerson(roles map[string]Role, username string) (Role, []string) {
 // Can reports whether the role allows verb on a. An address without a secret
 // stands for all of them, so one rule has to allow it with no list of secrets.
 func (r Role) Can(verb Verb, a store.Address) bool {
-	env := a.Environment
+	return slices.ContainsFunc(r.Allow, func(rule Rule) bool {
+		return rule.covers(verb, a.Project, a.Environment) &&
+			(len(rule.Secrets) == 0 || slices.Contains(rule.Secrets, a.Secret))
+	})
+}
+
+// Reaches reports whether the role allows verb on any secret of a project's
+// environment, be it only one.
+func (r Role) Reaches(verb Verb, project, env string) bool {
+	return slices.ContainsFunc(r.Allow, func(rule Rule) bool { return rule.covers(verb, project, env) })
+}
+
+// covers reports whether the rule allows verb on some secret of a project's
+// environment.
+func (rule Rule) covers(verb Verb, project, env string) bool {
 	if shape.IsPreview(env) {
 		env = shape.Previews
 	}
-	return slices.ContainsFunc(r.Allow, func(rule Rule) bool {
-		return rule.Can >= verb &&
-			(rule.Project == AnyProject || rule.Project == a.Project) &&
-			slices.Contains(rule.Env, env) &&
-			(len(rule.Secrets) == 0 || slices.Contains(rule.Secrets, a.Secret))
-	})
+	return rule.Can >= verb && (rule.Project == AnyProject || rule.Project == project) && slices.Contains(rule.Env, env)
 }
 
 // MayShape reports whether the role allows grant on project's shape.

@@ -61,8 +61,8 @@ render:
 [`schema/fob.schema.json`](../schema/fob.schema.json) gives editors completion and checks most of this as you type. The
 first line of the example turns it on in editors that use the YAML language server.
 
-`fob run` and `fob export` use `env` and `files`, and `fob sync` uses `dotenv` as well. `render` is checked, and nothing
-uses it yet. `rotate` makes a value show as `stale` when it is older than that; nothing rotates it.
+`fob run` and `fob export` use `env` and `files`, and `fob sync` uses `dotenv` as well.
+[`fob render`](#deployment-files) uses `render`. `rotate` makes a value show as `stale` when it is older than that; nothing rotates it.
 
 ## Starting from a .env file
 
@@ -216,6 +216,113 @@ from the server holds a value or tells anything about one.
 | `expires in 9d`, `expired 2d ago` | `expires_at` is less than 30 days away, or past. In JSON: `expiring` |
 | `stale` | The current value is older than `rotate` |
 | `n/a` | `not_applicable`, with the reason below the table |
+
+## Checking before a deployment
+
+```sh
+fob check --env prod            # exits 1 if a deployment to prod would lack something
+fob check --all-envs            # a table for a pull request
+fob check --all --env prod      # every fob.yaml that git tracks in this repo
+```
+
+`fob check --env` asks about the secrets that this `fob.yaml` declares or uses, and about no others. So a secret that
+another branch registered does not fail it. It needs only `check`, and the answer holds no value. Each problem is listed
+with the variables that need it, its owner and the commands that fix it:
+
+- It is unset or incomplete, or the registered shape does not have it.
+- It has expired, or will within 3 days. `--within 12h` or `--within 14d` changes that.
+- A workload may not read it. The roles that count are those in the [server config](server.md#roles) that are for an
+  issuer's tokens and read anything of this project in that environment. **Every one of them has to be allowed every
+  required secret**, also those of other projects. If there is no such role, it prints a note.
+
+A problem with a secret that has `required: false` is a warning, and so is an overdue rotation. A line in
+`.github/workflows` that reads `secrets.NAME` for a variable of `env` is one too: that is a second copy, which goes out
+of date.
+
+`--all-envs` exits 1 for mistakes in `fob.yaml`, or if it cannot ask the server, and not for what is unset. `--json`
+prints the same as JSON.
+
+```yaml
+# In a pull request, as quark/pull-request
+- run: fob check --all-envs && fob render --check
+# On main, before the deployment, as quark/main
+- run: fob shape apply && fob check --env prod
+```
+
+## Deployment files
+
+`fob render` writes a file for each environment to the paths under `render`. Commit them. They name secrets and hold no
+value, and it needs no server and no login. `fob render --check` exits 1 if a file is not what `fob.yaml` stands for: any
+change of `fob.yaml` or of a template needs a new render. It never replaces a file that it did not write.
+
+### Kubernetes
+
+`kubernetes` is a file for the [External Secrets](https://external-secrets.io) operator, version 3, which reads Fob
+through its Vault provider. [server.md](server.md#external-secrets) has the `SecretStore` named `fob` that it needs. It
+makes up to two Secrets, named after the project:
+
+- `quark-env` has the variables, literals included.
+- `quark-files` has the files, each under the last part of its path. Mount it at `/run/fob-files`: a file's `env`
+  variable points there. `mode` does not apply, so set `defaultMode` on the volume.
+
+```yaml
+volumes: [{name: fob-files, secret: {secretName: quark-files, defaultMode: 0400}}]
+containers:
+  - name: quark
+    volumeMounts: [{name: fob-files, mountPath: /run/fob-files, readOnly: true}]
+    env:
+      - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: quark-env, key: DATABASE_URL}}}
+      - {name: SENTRY_DSN, valueFrom: {secretKeyRef: {name: quark-env, key: SENTRY_DSN, optional: true}}}
+```
+
+**Name each required variable with `secretKeyRef`.** Then a pod that needs a secret which is not there does not start,
+and the old pod keeps running. With `envFrom` it starts without the variable, because a Secret from before the change
+still exists.
+
+The operator reads again every 5 minutes. If something required is missing, it changes nothing and says so in the
+status of the `ExternalSecret`. A pod sees new files a little later, and new variables only after a restart.
+
+- An optional secret without a value has no key in the Secret. The variable that points to its file is set all the same.
+- `shared/payments#key` is always taken to be required, because this `fob.yaml` does not say.
+
+### systemd
+
+`systemd` is a drop-in that starts a service through `fob run`. Install it as
+`/etc/systemd/system/quark.service.d/fob.conf`. The unit says what to run and where `fob.yaml` is, and logs the
+[host](server.md#linux-hosts) in:
+
+```ini
+[Service]
+WorkingDirectory=/srv/quark
+Environment="FOB_EXEC=/usr/local/bin/quark serve"
+RuntimeDirectory=quark
+Environment=XDG_CONFIG_HOME=/run/quark
+ExecStartPre=fob login --role quark-web1 --issuer web1 --host-key-file /etc/fob/host.key
+```
+
+`FOB_EXEC` is split at spaces and is not read by a shell. `fob` has to be in `/usr/local/bin` or another directory that
+systemd searches, and the service's user has to own the host key. A service with `Type=notify` also needs
+`NotifyAccess=all`, because `fob` is its main process. A changed value needs a restart of the service. If anything
+required is missing, the new process does not start.
+
+## Deploy order
+
+**To add a secret:**
+
+1. Declare it in `fob.yaml`, run `fob shape apply` and `fob render`, and commit both. The branch only proposes it, which
+   changes nothing for what runs now.
+2. Set it in each environment. `fob check --env prod` says what is left.
+3. Merge. CI on main runs `fob shape apply`, then `fob check --env prod`, and stops there if anything is missing.
+4. Apply the rendered file, and then the code that needs it. The other order works too, but the new pods wait until the
+   operator has read again.
+
+**To remove one:**
+
+1. Deploy code that no longer uses it, with it still declared and nothing under `env` or `files` that names it. Fob warns
+   that nothing uses it.
+2. When no old pod or process is left, and nobody would roll back that far, take it out of `secrets`. `fob shape apply`
+   on main retires it: it can still be read.
+3. After 7 days without a read, `fob shape prune` deletes it. Then revoke the credential at the service it was for.
 
 ## Preview environments
 

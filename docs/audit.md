@@ -20,7 +20,7 @@ fob audit --config /etc/fob/config.yaml --verify    # exits 1 and names the firs
 | Field | Meaning |
 | --- | --- |
 | `id`, `time` | A number that grows, and Postgres's clock. A gap between numbers means nothing: a transaction that failed used it up |
-| `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`, `shape.prune`; `env.list`, `env.create`, `env.copy` (`env create --copy`), `env.delete`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify`, `backup.create`, `backup.restore`, `rotation.resume` |
+| `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `deploy.check` (`fob check`: one entry for each project it asks about, without the secrets' names), `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`, `shape.prune`; `env.list`, `env.create`, `env.copy` (`env create --copy`), `env.delete`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify`, `backup.create`, `backup.restore`, `rotation.resume` |
 | `result`, `reason` | `ok`; or `denied`, `rejected`, `throttled` or `fault`, and why |
 | `method` | `password`, `github`, `kubernetes`, `host`, `admin` for a command where the server runs or its token, `none` without a valid login |
 | `subject` | A username; `acme/app run 812`, the repository and run ID of a GitHub job; `system:serviceaccount:quark:app`, a pod's service account; `web1 key ID` for a Linux host |

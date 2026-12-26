@@ -16,10 +16,10 @@ import (
 	"time"
 )
 
-// Write puts a self-signed certificate for 127.0.0.1 and its key into dir,
-// replacing earlier ones, and returns their paths. The certificate file is
+// Write puts a self-signed certificate for 127.0.0.1 and names, and its key, into
+// dir, replacing earlier ones, and returns their paths. The certificate file is
 // also the authority a client has to trust.
-func Write(t testing.TB, dir string) (cert, key string) {
+func Write(t testing.TB, dir string, names ...string) (cert, key string) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -32,7 +32,7 @@ func Write(t testing.TB, dir string) (cert, key string) {
 	template := &x509.Certificate{
 		SerialNumber: serial, Subject: pkix.Name{CommonName: "fob test"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(30 * 24 * time.Hour),
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, DNSNames: names, IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, private.Public(), private)

@@ -405,7 +405,7 @@ func TestCanaries(t *testing.T) {
 		"canary-repository", "canary-run", "canary-sub", "canary-actor", "canary-github-environment", "canary-kid", "canary-audience", "canary-workload",
 		"preview-canary", "canary-source", "canary-ttl", "canary-renamed", "canary-excuse", "canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
 		"canary-host", hostJWT, longJWT, w.web1.ID, site.cfg.Issuers["web1"].HostKey, "demo-web1",
-		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
+		"canary-value", "canary-field", "canary-unknown", "canary-url", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
 		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
@@ -445,7 +445,8 @@ func TestCanaries(t *testing.T) {
 	}
 	good := `{` + declare(`{"canary-field":"string"}`) + `,"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
 		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough",
-		"role":"demo/deploy/prod","jwt":"` + jwt + `","name":"preview-canary","from":"dev","ttl":"1d","copy":true}`
+		"role":"demo/deploy/prod","jwt":"` + jwt + `","name":"preview-canary","from":"dev","ttl":"1d","copy":true,
+		"project":"canary-project","environment":"dev","secrets":["canary-secret","canary-unknown"]}`
 	// Every way a login can go, some of them over the limit.
 	for _, body := range []string{
 		`{"username":"canary-user","password":"canary-password-1"}`,
@@ -514,6 +515,18 @@ func TestCanaries(t *testing.T) {
 	expect(422, write, token, `{"data":{"canary-url":"canary-value"}}`)
 	expect(200, applyRoute, token, `{"shape":{"environments":{"dev":{}}}}`)
 	expect(422, write, token, good)
+	expect(200, applyRoute, token, good)
+	// A check, of what is set, unset, incomplete, and only seen by others.
+	const checkRoute = "POST /v1/fob/check"
+	expect(200, checkRoute, token, good)
+	expect(200, write, token, good)
+	expect(200, checkRoute, token, good)
+	expect(200, applyRoute, token, `{`+declare(`{"canary-field":"string","canary-url":"url"}`)+`}`)
+	if got := s.want(t, 200, "POST", checkPath, token, good); !strings.Contains(got.body, `"missing":["canary-url"]`) || strings.Contains(got.body, "canary-value") {
+		t.Errorf("a check of an incomplete secret: %s", got.body)
+	}
+	expect(400, checkRoute, token, `{"project":"canary-project","environment":"dev"}`)
+	expect(403, checkRoute, denied, good)
 	expect(200, applyRoute, token, good)
 	// Environments, a rename, a prune, and a value that two environments share.
 	const createRoute, pruneRoute = "POST /v1/fob/projects/{project}/environments", "POST /v1/fob/projects/{project}/shape/prune"

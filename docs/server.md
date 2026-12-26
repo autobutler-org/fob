@@ -194,6 +194,39 @@ fob login --issuer cluster --role quark/workload/prod --token-file /var/run/secr
 The API is Vault's: `POST /v1/auth/ISSUER/login` with a `role` and a `jwt`. A session lasts 15 minutes, so a job or a
 pod can keep access for that long after it is gone, on top of what is left of its token.
 
+These roles read only their own project. If `quark` uses a secret of the project `shared`, write a role for its pods by
+hand, with a rule for each: `fob check` fails until every role that `quark` can run with may read it.
+
+### External Secrets
+
+The Vault provider of the [External Secrets](https://external-secrets.io) operator reads Fob, with the login of the
+application's own service account. Nothing of Fob's is stored in the cluster. One `SecretStore` for each namespace goes
+with the files of [`fob render`](manifest.md#deployment-files):
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: fob, namespace: quark}
+spec:
+  provider:
+    vault:
+      server: https://fob.example.com
+      path: secret
+      version: v2
+      caBundle: LS0tLS1CRUdJTi...                      # base64 of a PEM file, for a private authority
+      auth:
+        kubernetes:
+          mountPath: cluster                           # the issuer's name in the server config
+          role: quark/workload/prod
+          serviceAccountRef:
+            name: quark
+            audiences: [https://fob.example.com]       # the issuer's audience
+```
+
+The operator logs in, reads, and ends its session again each time. `make test/kind` tests this with version 3.0.0.
+
+### Roles of your own
+
 A role of your own names an issuer and `claims` in place of `people`. Every claim must match, exactly; a list means any
 one of its values, and there are no patterns:
 
@@ -291,6 +324,12 @@ was stored before stays readable.
 
 A write can carry `expires_at`, a time in the future as RFC 3339 has it. It is stored in the metadata under that name. For
 a secret with `expiry: required`, a write without it is refused, and so is metadata without it.
+
+`POST /v1/fob/check` is `fob check`. It takes `project`, `environment`, the names in `secrets`, and in `deploys` the project
+that is deployed if that is another one. For each secret the answer has its status, what is missing, when it expires, and
+`unreadable_by`: those of the `workloads` that may not read it. A secret that the caller may not check is `denied`, whether
+or not it exists, and one that the shape does not have is `undeclared`. The answer is a 200 also when something is wrong.
+It names roles of the server config, to anyone who may check something of the project in that environment.
 
 Every value read is recorded with who read it, at most once a minute for each secret. A value that cannot be recorded is
 not returned.

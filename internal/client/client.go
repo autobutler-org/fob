@@ -380,6 +380,49 @@ func (c *Client) PruneShape(ctx context.Context, project string) (Pruned, error)
 	return out.Data, err
 }
 
+// What a check says of a secret that has no shape.Status.
+const (
+	// CheckDenied is for a secret that the caller may not check, whether or not
+	// it exists.
+	CheckDenied shape.Status = "denied"
+	// CheckUndeclared is for one that the registered shape does not have.
+	CheckUndeclared shape.Status = "undeclared"
+)
+
+// Check says whether what is deployed to an environment will find its secrets.
+type Check struct {
+	Project     string `json:"project"`
+	Environment string `json:"environment"`
+	// Workloads are the roles that something deployed there can run with.
+	Workloads []string                 `json:"workloads"`
+	Secrets   map[string]CheckedSecret `json:"secrets"`
+}
+
+// CheckedSecret is what a check says of one secret.
+type CheckedSecret struct {
+	Status shape.Status `json:"status"`
+	// Declared has the owner, fields, expiry and required of its declaration.
+	Declared shape.Secret `json:"declared"`
+	State    shape.State  `json:"state"`
+	// StoredAs is the name to write it by, if that is another one.
+	StoredAs string     `json:"stored_as"`
+	Expires  *time.Time `json:"expires_at"`
+	// Missing are the fields that an incomplete secret lacks.
+	Missing []string `json:"missing"`
+	// UnreadableBy are those of the workloads that may not read it.
+	UnreadableBy []string `json:"unreadable_by"`
+}
+
+// Check asks about secrets of project for a deployment of the project deploys.
+func (c *Client) Check(ctx context.Context, project, env, deploys string, secrets []string) (Check, error) {
+	var out struct {
+		Data Check `json:"data"`
+	}
+	in := map[string]any{"project": project, "environment": env, "deploys": deploys, "secrets": secrets}
+	err := c.Do(ctx, http.MethodPost, "/v1/fob/check", in, &out)
+	return out.Data, err
+}
+
 func environmentsPath(project string) string {
 	return "/v1/fob/projects/" + url.PathEscape(project) + "/environments"
 }
