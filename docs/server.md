@@ -272,7 +272,8 @@ token in `X-Vault-Token` or `Authorization: Bearer`. Values are strings. Nothing
 
 `DELETE` on `data` leaves the versions, and `fob rollback` brings the last one back. `DELETE` on `metadata` erases them
 all. Both use up a version number, so a write whose `cas` is from before the removal conflicts. Take `cas` from
-`latest_version` in the metadata.
+`latest_version` in the metadata. A `cas` below 0 gets a 400, and a write without one always happens. The numbers of a
+preview environment start over when it is deleted and made again.
 
 `GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md), with the status of
 each secret by environment. `POST` on `.../shape/prune` deletes what is retired and no longer read. `GET` and `POST` on

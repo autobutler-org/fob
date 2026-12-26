@@ -31,6 +31,10 @@ func TestTwoServersShareEverything(t *testing.T) {
 	b.want(t, 200, "PUT", "/v1/secret/data/"+demoDev, token, `{"data":{"value":"two"},"options":{"cas":1}}`)
 	a.want(t, 409, "PUT", "/v1/secret/data/"+demoDev, token, `{"data":{"value":"lost"},"options":{"cas":1}}`)
 
+	// No version is below 0, and -1 must not mean "whatever is there now".
+	a.want(t, 400, "PUT", "/v1/secret/data/"+demoDev, token, `{"data":{"value":"lost"},"options":{"cas":-1}}`)
+	a.want(t, 400, "PUT", "/v1/secret/metadata/"+demoDev, token, `{"custom_metadata":{"owner":"lost"},"options":{"cas":-1}}`)
+
 	b.want(t, 204, "POST", "/v1/auth/token/revoke-self", token, "")
 	for _, s := range []*running{a, b} {
 		s.want(t, 401, "GET", "/v1/secret/data/"+demoDev, token, "")
