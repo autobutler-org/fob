@@ -48,7 +48,7 @@ type Server struct {
 	store     *store.Store
 	pool      *pgxpool.Pool
 	roles     map[string]policy.Role
-	accounts  account.Service
+	accounts  *account.Service
 	telemetry *telemetry.Telemetry
 	stopping  atomic.Bool
 	health    health
@@ -89,7 +89,7 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
-	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel, accounts: account.Service{Store: st, Hasher: hasher}}
+	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel, accounts: account.New(st, hasher, cfg.Database.Pool)}
 
 	var listen net.ListenConfig
 	api, err := listen.Listen(ctx, "tcp", cfg.Listen)

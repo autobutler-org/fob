@@ -120,7 +120,8 @@ someone may have copied the root key and the database: with both, they can make
 sessions of their own. Change the root key first, with 'fob keys reroot', or
 they can read the new session key as well.
 
-Servers keep running, and everyone has to log in again.`,
+Servers keep running, and everyone has to log in again. Setup codes that were not
+used yet stop working.`,
 		env: databaseEnv,
 		setup: func(fs *flag.FlagSet) runner {
 			path, load := rootKeyFlags(fs)

@@ -13,12 +13,13 @@ root key       32 random bytes in a file, never in the database
 Everything is AES-256-GCM with random nonces. Fob encrypts before it talks to Postgres, so the database, its log and its
 backups hold only ciphertext, plus names, version numbers, states and dates, which are not encrypted.
 
-Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied to
-any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
+Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied
+to any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
 back an old copy of rows that belong together.
 
-A setup code and a session are not stored, only an HMAC of each under the session key. A session's row is authenticated with the session key and the secret half of its token, which is never stored. Someone who
-can only write to the database cannot create a session, change its role or extend it.
+A setup code and a session are not stored, only an HMAC of each under the session key. A session's row is authenticated
+with the session key and the secret half of its token, which is never stored. Someone who can only write to the database
+cannot create a session, change its role or extend it.
 
 ## Set up
 
@@ -35,12 +36,13 @@ The URL must have `sslmode=verify-full`. A database on the same machine can have
 **Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
 
 The file must be readable only by its owner. Kubernetes mounts a secret group-readable for a pod with an `fsGroup`;
-`--root-key-group-readable`, or `root_key_group_readable: true` in the server config, accepts that. A file everyone can read is always refused.
+`--root-key-group-readable`, or `root_key_group_readable: true` in the server config, accepts that. A file everyone can
+read is always refused.
 
 ## Change the KEK
 
-`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata and the password hashes in one
-transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
+`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata and the password
+hashes in one transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
 
 ## Change the root key
 
@@ -53,8 +55,9 @@ A server that does not hold the new key cannot read anything after step 3. It re
 
 ## Replace the session key
 
-`fob keys new-session-key --root-key-file root.key` ends every session and makes a new key for the next ones. Servers keep
-running, and everyone has to log in again.
+`fob keys new-session-key --root-key-file root.key` ends every session and makes a new key for the next ones. Servers
+keep running, and everyone has to log in again. Setup codes that were not used yet stop working: `fob user reset` makes
+another.
 
 ## If someone copied the root key and the database
 
@@ -65,4 +68,5 @@ could also make sessions of their own for as long as that key is in use. In this
 2. `fob keys rotate`, with the new root key.
 3. `fob keys new-session-key`, with the new root key. Before step 1 it would not help: the old root key opens the new
    session key too.
-4. Replace the secrets themselves.
+4. `fob user reset` for everyone. The copy has the password hashes, which can be guessed at without any limit.
+5. Replace the secrets themselves.

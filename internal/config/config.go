@@ -107,8 +107,8 @@ func (c Config) validate() error {
 			errs = append(errs, fmt.Errorf("proxy_protocol: %q is not a network such as 10.0.0.0/8", network))
 		}
 	}
-	if c.Database.Pool < 1 {
-		errs = append(errs, errors.New("database.pool must be at least 1"))
+	if c.Database.Pool < 2 {
+		errs = append(errs, errors.New("database.pool must be at least 2: logins use up to half of it, and the rest is for everything else"))
 	}
 	if n := len(c.RootKeys); n < 1 || n > 2 {
 		errs = append(errs, errors.New("root_keys needs the store's root key file, and a second one only while changing it"))

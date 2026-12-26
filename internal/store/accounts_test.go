@@ -1,10 +1,14 @@
 package store_test
 
 import (
+	"context"
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/db/dbtest"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/store"
@@ -231,5 +235,103 @@ func TestLoginLimits(t *testing.T) {
 	var stored int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM login_limits t WHERE t::text LIKE '%dana%'`).Scan(&stored); err != nil || stored != 0 {
 		t.Errorf("%d limits hold the username (%v)", stored, err)
+	}
+}
+
+// holdAccount locks username's row until release, and returns a function that
+// waits for n others to queue behind it.
+func holdAccount(t *testing.T, databaseURL, username string) (waitFor func(n int), release func()) {
+	t.Helper()
+	pool := dbtest.OpenPool(t, databaseURL)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM accounts WHERE username = $1 FOR UPDATE`, username); err != nil {
+		t.Fatal(err)
+	}
+	var schema string
+	if err := pool.QueryRow(t.Context(), `SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	waitFor = func(n int) {
+		t.Helper()
+		var waiting int
+		for deadline := time.Now().Add(20 * time.Second); waiting < n; time.Sleep(5 * time.Millisecond) {
+			// Anyone who waits holds a lock on a table of this test's schema.
+			err := pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity a WHERE cardinality(pg_blocking_pids(a.pid)) > 0
+				AND EXISTS (SELECT FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+				            WHERE l.pid = a.pid AND c.relnamespace = $1::regnamespace)`, schema).Scan(&waiting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d are waiting, want %d", waiting, n)
+			}
+		}
+	}
+	return waitFor, func() {
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Without the row lock in LockAccount, both would see the code as unused.
+func TestSetupCodeWorksOnceAtTheSameTime(t *testing.T) {
+	a, root, databaseURL, _ := newStore(t)
+	servers := []*store.Store{a, openStore(t, databaseURL, root)}
+	code, _, err := a.AddAccount(t.Context(), "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor, release := holdAccount(t, databaseURL, "dana")
+	errs := make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Go(func() { _, _, errs[i] = s.Setup(t.Context(), "dana", code, val("hash of "+strconv.Itoa(i))) })
+	}
+	waitFor(len(servers))
+	release()
+	wg.Wait()
+	won := 0
+	for _, err := range errs {
+		if err == nil {
+			won++
+		} else if !errors.Is(err, store.ErrLogin) {
+			t.Error(err)
+		}
+	}
+	if won != 1 {
+		t.Errorf("the code worked %d times (%v)", won, errs)
+	}
+}
+
+// Without the lock on the store row in inAccounts, the new hash would be
+// sealed under a KEK that the rotation has just retired.
+func TestRotateDuringAPasswordChange(t *testing.T) {
+	a, root, databaseURL, _ := newStore(t)
+	b := openStore(t, databaseURL, root)
+	setUp(t, a, "dana", "old")
+	old := credential(t, a, "dana")
+	waitFor, release := holdAccount(t, databaseURL, "dana")
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if err := a.ChangePassword(t.Context(), "dana", old, val("new"), ""); err != nil {
+			t.Errorf("change: %v", err)
+		}
+	})
+	waitFor(1)
+	wg.Go(func() {
+		if _, err := b.RotateKEK(t.Context()); err != nil {
+			t.Errorf("rotate: %v", err)
+		}
+	})
+	waitFor(2)
+	release()
+	wg.Wait()
+	if c := credential(t, b, "dana"); string(c.Hash.Reveal()) != "new" {
+		t.Error("the change was lost")
 	}
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -122,14 +123,12 @@ func TestFailedLoginsLookTheSame(t *testing.T) {
 			}
 		}
 	}
-	median := func(username string) time.Duration {
-		slices.Sort(took[username])
-		return took[username][len(took[username])/2]
-	}
+	// The fastest of each kind, which other work on the machine disturbs least.
 	// Leaving the hash out would make a kind many times faster.
+	want := slices.Min(took["dana"])
 	for _, username := range kinds {
-		if m, want := median(username), median("dana"); m < want*6/10 || m > want*16/10 {
-			t.Errorf("%q takes %s, a wrong password %s", username, m, want)
+		if fastest := slices.Min(took[username]); fastest < want*6/10 || fastest > want*16/10 {
+			t.Errorf("%q takes %s, a wrong password %s", username, fastest, want)
 		}
 	}
 }
@@ -173,6 +172,7 @@ func TestLoginFloodLeavesReadsAlone(t *testing.T) {
 	site := newSite(t)
 	site.cfg.ProxyProtocol = []string{"127.0.0.1/32"}
 	site.cost = password.Standard
+	site.cfg.Database.Pool = 10
 	s := site.start(t)
 	token := site.token(t, "admin")
 	var wg sync.WaitGroup
@@ -221,4 +221,80 @@ func TestProxyAddress(t *testing.T) {
 			s.want(t, 200, "GET", "/healthz", "", "") // no header at all is fine
 		})
 	}
+}
+
+// Logins for one username wait for each other in the database. They must not
+// take every connection while they do.
+func TestSameUsernameFloodLeavesReadsAlone(t *testing.T) {
+	site := newSite(t)
+	s := site.start(t)
+	token := site.token(t, "admin")
+	body := loginBody("dana", "wrong, but long enough")
+	s.want(t, 401, "POST", "/v1/fob/login", "", body)
+	hold, err := site.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(t.Context(), `SELECT 1 FROM login_limits FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	const logins = 20
+	answers := make(chan reply, logins)
+	for range logins {
+		go func() { answers <- s.call(t, "POST", "/v1/fob/login", "", body) }()
+	}
+	pid := hold.Conn().PgConn().PID()
+	eventually(t, "the logins to queue in the database", func() bool {
+		var waiting bool
+		err := site.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid)))`, int32(pid)).Scan(&waiting)
+		return err == nil && waiting
+	})
+	time.Sleep(200 * time.Millisecond) // for the rest to join them
+	for range 20 {
+		start := time.Now()
+		s.want(t, 200, "GET", "/v1/auth/token/lookup-self", token, "")
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("a read took %s", took)
+		}
+	}
+	// Those that found no place are told so while the others still wait.
+	inside := int(site.cfg.Database.Pool / 2)
+	for range logins - inside {
+		if got := <-answers; got.status != 503 || got.header.Get("Retry-After") == "" {
+			t.Errorf("a login beyond the limit = %d %v", got.status, got.header)
+		}
+	}
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range inside {
+		if got := <-answers; got.status != 401 {
+			t.Errorf("a login within the limit = %d %s", got.status, got.body)
+		}
+	}
+}
+
+// A setup code must not be used up by a request that reports a failure.
+func TestSetupThatFailsCanBeRepeated(t *testing.T) {
+	site := newSite(t)
+	s := site.start(t)
+	code, _, err := site.store.AddAccount(t.Context(), "dana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no'; END $$`,
+		`CREATE TRIGGER refuse BEFORE DELETE ON login_limits FOR EACH ROW EXECUTE FUNCTION refuse()`,
+	} {
+		if _, err := site.pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := setupBody("dana", string(code.Reveal()), goodPassword)
+	s.want(t, 500, "POST", "/v1/fob/login", "", body)
+	if _, err := site.pool.Exec(t.Context(), `DROP TRIGGER refuse ON login_limits`); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, 200, "POST", "/v1/fob/login", "", body)
 }
