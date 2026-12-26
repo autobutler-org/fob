@@ -13,6 +13,7 @@ tool (
 
 require (
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/pires/go-proxyproto v0.16.0
 	github.com/prometheus/client_golang v1.25.0
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
 	go.opentelemetry.io/contrib/exporters/autoexport v0.73.0
@@ -26,6 +27,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.opentelemetry.io/proto/otlp v1.12.0
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/crypto v0.62.0
 	golang.org/x/term v0.49.0
 	google.golang.org/protobuf v1.36.12
 )

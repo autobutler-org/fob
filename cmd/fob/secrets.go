@@ -26,7 +26,7 @@ import (
 const clientEnv = `  FOB_SERVER
       The server's address, such as https://fob.example.com.
   FOB_TOKEN
-      The session token to use.
+      A session token to use in place of the login 'fob login' keeps.
   FOB_CA_FILE
       A PEM file of certificate authorities to trust besides the system's.`
 
@@ -43,12 +43,18 @@ func fail(s streams, name string, err error) int {
 	return 1
 }
 
+// newClient returns a client with the session in FOB_TOKEN, or else the one
+// 'fob login' kept.
 func newClient() (*client.Client, error) {
-	token := os.Getenv("FOB_TOKEN")
-	if token == "" {
-		return nil, errors.New("no login: set FOB_TOKEN to a session token, which `fob admin token` prints where the server runs")
+	server, token := os.Getenv("FOB_SERVER"), redact.New([]byte(os.Getenv("FOB_TOKEN")))
+	if len(token.Reveal()) == 0 {
+		login, err := readLogin(server)
+		if err != nil {
+			return nil, err
+		}
+		server, token = login.Server, redact.New([]byte(login.Token))
 	}
-	return client.New(os.Getenv("FOB_SERVER"), os.Getenv("FOB_CA_FILE"), redact.New([]byte(token)))
+	return client.New(server, os.Getenv("FOB_CA_FILE"), token)
 }
 
 // withClient runs f with a client for the server the environment names.

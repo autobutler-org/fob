@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +30,9 @@ type Config struct {
 	MetricsListen string   `yaml:"metrics_listen"`
 	TLS           TLS      `yaml:"tls"`
 	Database      Database `yaml:"database"`
+	// ProxyProtocol lists the networks of load balancers whose word is taken
+	// for a client's address. Login limits count by address.
+	ProxyProtocol []string `yaml:"proxy_protocol"`
 	// RootKeys has the store's root key file, and a second one only while
 	// changing it.
 	RootKeys []string `yaml:"root_keys"`
@@ -98,8 +102,13 @@ func (c Config) validate() error {
 		}
 	}
 	errs = append(errs, checkFile("tls.cert", c.TLS.Cert), checkFile("tls.key", c.TLS.Key), checkFile("database.url_file", c.Database.URLFile))
-	if c.Database.Pool < 1 {
-		errs = append(errs, errors.New("database.pool must be at least 1"))
+	for _, network := range c.ProxyProtocol {
+		if _, err := netip.ParsePrefix(network); err != nil {
+			errs = append(errs, fmt.Errorf("proxy_protocol: %q is not a network such as 10.0.0.0/8", network))
+		}
+	}
+	if c.Database.Pool < 2 {
+		errs = append(errs, errors.New("database.pool must be at least 2: logins use up to half of it, and the rest is for everything else"))
 	}
 	if n := len(c.RootKeys); n < 1 || n > 2 {
 		errs = append(errs, errors.New("root_keys needs the store's root key file, and a second one only while changing it"))

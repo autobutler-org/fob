@@ -35,6 +35,8 @@ func TestParse(t *testing.T) {
 		{"unknown key", "root_keys:", "root_key:", `unknown key "root_key"`},
 		{"unknown key in a rule", "can: write", "can: write, deny: true", `unknown key "deny"`},
 		{"unknown verb", "can: write", "can: admin", "not check, read or write"},
+		{"bad username", "developers:", "developers:\n    people: [Dana Smith]", "not a username"},
+		{"bad network", "tls:", "proxy_protocol: [10.0.0.1]\ntls:", "not a network"},
 		{"no verb", ", can: write", "", "can is required"},
 		{"wildcard environment", "env: [dev]", `env: ["*"]`, "there is no wildcard"},
 		{"no environment", "env: [dev], ", "", "env is required"},

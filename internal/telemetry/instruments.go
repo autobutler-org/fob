@@ -27,6 +27,7 @@ type instruments struct {
 	operationDuration metric.Float64Histogram
 	operations        metric.Int64Counter
 	denials           metric.Int64Counter
+	hashWait          metric.Float64Histogram
 	queryDuration     metric.Float64Histogram
 	poolWait          metric.Float64Histogram
 	poolPending       metric.Int64UpDownCounter
@@ -57,6 +58,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		operationDuration: histogram("fob.operation.duration", "Duration of Fob operations."),
 		operations:        counter("fob.operations", "{operation}", "Fob operations by how they ended."),
 		denials:           counter("fob.auth.denials", "{denial}", "Requests refused for want of a login or a grant."),
+		hashWait:          histogram("fob.password.hash.wait.duration", "Time spent waiting to hash a password."),
 		queryDuration:     histogram("db.client.operation.duration", "Duration of queries to Fob's database."),
 		poolWait:          histogram("db.client.connection.wait_time", "Time spent getting a connection from the pool."),
 		poolPending:       active("db.client.connection.pending_requests", "{request}", "Requests waiting for a connection."),
@@ -66,6 +68,16 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		return nil, fmt.Errorf("create the instruments: %w", err)
 	}
 	return i, nil
+}
+
+// HashWait records the wait for one of the few passwords hashed at a time, and
+// whether it ended in time.
+func (t *Telemetry) HashWait(ctx context.Context, wait time.Duration, ok bool) {
+	outcome := OutcomeOK
+	if !ok {
+		outcome = OutcomeThrottled
+	}
+	t.instruments.hashWait.Record(context.WithoutCancel(ctx), wait.Seconds(), metric.WithAttributes(attribute.String("fob.outcome", outcome)))
 }
 
 var poolName = attribute.String("db.client.connection.pool.name", "fob")

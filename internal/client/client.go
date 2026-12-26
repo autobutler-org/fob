@@ -280,6 +280,131 @@ func (c *Client) Self(ctx context.Context) (Session, error) {
 	return out.Data, err
 }
 
+// Login is a session as the server hands it out.
+type Login struct {
+	Token   redact.Value
+	Expires time.Time
+	Roles   []string
+}
+
+// LogIn exchanges a password for a session.
+func (c *Client) LogIn(ctx context.Context, username string, password redact.Value) (Login, error) {
+	return c.login(ctx, map[string]string{"username": username, "password": string(password.Reveal())})
+}
+
+// SetUp uses a one-time code to set a password, and starts a session.
+func (c *Client) SetUp(ctx context.Context, username string, code, password redact.Value) (Login, error) {
+	return c.login(ctx, map[string]string{"username": username, "setup_code": string(code.Reveal()), "new_password": string(password.Reveal())})
+}
+
+func (c *Client) login(ctx context.Context, in map[string]string) (Login, error) {
+	var out struct {
+		Auth struct {
+			Token   string    `json:"client_token"`
+			Expires time.Time `json:"expire_time"`
+			Roles   []string  `json:"policies"`
+		} `json:"auth"`
+	}
+	err := c.Do(ctx, http.MethodPost, "/v1/fob/login", in, &out)
+	return Login{redact.New([]byte(out.Auth.Token)), out.Auth.Expires, out.Auth.Roles}, err
+}
+
+// LogOut ends the session in use.
+func (c *Client) LogOut(ctx context.Context) error {
+	return c.Do(ctx, http.MethodPost, "/v1/auth/token/revoke-self", nil, nil)
+}
+
+// ChangePassword replaces the password of the person logged in.
+func (c *Client) ChangePassword(ctx context.Context, current, next redact.Value) error {
+	return c.Do(ctx, http.MethodPost, "/v1/fob/password",
+		map[string]string{"current_password": string(current.Reveal()), "new_password": string(next.Reveal())}, nil)
+}
+
+// User describes an account.
+type User struct {
+	Username string   `json:"username"`
+	State    string   `json:"state"`
+	Roles    []string `json:"roles"`
+	Created  string   `json:"created_time"`
+}
+
+// SetupCode is what a person sets their password with.
+type SetupCode struct {
+	Code    string   `json:"setup_code"`
+	Expires string   `json:"expire_time"`
+	Roles   []string `json:"roles"`
+}
+
+// AddUser creates an account.
+func (c *Client) AddUser(ctx context.Context, username string) (SetupCode, error) {
+	return c.setupCode(ctx, "/v1/fob/users", map[string]string{"username": username})
+}
+
+// ResetUser takes away an account's password.
+func (c *Client) ResetUser(ctx context.Context, username string) (SetupCode, error) {
+	return c.setupCode(ctx, userPath(username, "reset"), nil)
+}
+
+func (c *Client) setupCode(ctx context.Context, path string, in any) (SetupCode, error) {
+	var out struct {
+		Data SetupCode `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodPost, path, in, &out)
+	return out.Data, err
+}
+
+func userPath(username, action string) string {
+	return "/v1/fob/users/" + url.PathEscape(username) + "/" + action
+}
+
+// DisableUser ends an account for good.
+func (c *Client) DisableUser(ctx context.Context, username string) error {
+	return c.Do(ctx, http.MethodPost, userPath(username, "disable"), nil, nil)
+}
+
+// UnlockUser lifts the login limits on an account.
+func (c *Client) UnlockUser(ctx context.Context, username string) error {
+	return c.Do(ctx, http.MethodPost, userPath(username, "unlock"), nil, nil)
+}
+
+// Users lists the accounts.
+func (c *Client) Users(ctx context.Context) ([]User, error) {
+	var out struct {
+		Data struct {
+			Users []User `json:"users"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, "/v1/fob/users", nil, &out)
+	return out.Data.Users, err
+}
+
+// Sessions lists the sessions that have not ended.
+func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
+	var out struct {
+		Data struct {
+			Sessions []Session `json:"sessions"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, "/v1/fob/sessions", nil, &out)
+	return out.Data.Sessions, err
+}
+
+// RevokeSession ends one session.
+func (c *Client) RevokeSession(ctx context.Context, id string) error {
+	return c.Do(ctx, http.MethodDelete, "/v1/fob/sessions/"+url.PathEscape(id), nil, nil)
+}
+
+// RevokeSessionsOf ends every session of a person and returns how many.
+func (c *Client) RevokeSessionsOf(ctx context.Context, username string) (int64, error) {
+	var out struct {
+		Data struct {
+			Ended int64 `json:"ended"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodDelete, userPath(username, "sessions"), nil, &out)
+	return out.Data.Ended, err
+}
+
 // Health asks whether the server can reach its database. It needs no login.
 func (c *Client) Health(ctx context.Context) error {
 	_, err := c.once(ctx, http.MethodGet, "/v1/fob/health", nil, nil)

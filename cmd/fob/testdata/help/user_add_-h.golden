@@ -1,0 +1,18 @@
+$ fob user add -h
+exit 0
+--- stdout
+usage: fob user add <username>
+
+Create an account and print a one-time code, good for 24 hours, that its owner
+chooses a password with. What they may do is in the server config.
+
+It needs a role with accounts: true.
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

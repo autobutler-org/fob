@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
+	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/server"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
@@ -80,6 +84,42 @@ func withStore(ctx context.Context, s streams, name, cfgPath string, f func(conf
 
 // maxAdminTTL is the longest an administrator's token lasts.
 const maxAdminTTL = 24 * time.Hour
+
+func adminBootstrapCommand() command {
+	const name = "admin bootstrap"
+	return command{
+		name: name, args: "<username>",
+		summary: "Create or recover an administrator, from where the server runs.",
+		about: `Create an account that the server config lets manage accounts, or reset it if it
+exists, and print a one-time setup code. It uses the database and the root key
+directly, so it also works when everyone is locked out.
+
+The administrator then runs 'fob login --setup'.`,
+		setup: func(fs *flag.FlagSet) runner {
+			path := configFlag(fs)
+			return func(ctx context.Context, args []string, s streams) int {
+				return withStore(ctx, s, name, *path, func(cfg config.Config, st *store.Store) error {
+					role, roles := policy.OfPerson(cfg.Roles, args[0])
+					if !role.Accounts {
+						return fmt.Errorf("no role lets %s manage accounts: add them to the people of a role with accounts: true in the server config, and restart the servers", strconv.Quote(args[0]))
+					}
+					code, expires, err := st.AddAccount(ctx, args[0])
+					if errors.Is(err, store.ErrTaken) {
+						code, expires, err = st.ResetAccount(ctx, args[0])
+					}
+					if errors.Is(err, store.ErrDisabled) {
+						return errors.New("this account is disabled for good: use another username")
+					}
+					if err != nil {
+						return err
+					}
+					printSetupCode(s, args[0], client.SetupCode{Code: string(code.Reveal()), Expires: expires.UTC().Format(time.RFC3339), Roles: roles})
+					return nil
+				})
+			}
+		},
+	}
+}
 
 func adminTokenCommand() command {
 	const name = "admin token"

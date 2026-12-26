@@ -51,7 +51,13 @@ and schema. It exits 1 if anything needs fixing.`,
 }
 
 func checkClient(ctx context.Context, report func(string, error) bool) {
-	c, err := client.New(os.Getenv("FOB_SERVER"), os.Getenv("FOB_CA_FILE"), redact.Value{})
+	server := os.Getenv("FOB_SERVER")
+	if server == "" {
+		if login, err := readLogin(""); err == nil {
+			server = login.Server
+		}
+	}
+	c, err := client.New(server, os.Getenv("FOB_CA_FILE"), redact.Value{})
 	if !report("server address", err) {
 		return
 	}

@@ -17,7 +17,9 @@ A small, self-hosted secret store, meant to replace HashiCorp Vault. One binary,
 
 ```sh
 export FOB_SERVER=https://fob.example.com FOB_PROJECT=quark
-export FOB_TOKEN=...            # `fob admin token` prints one where the server runs
+
+fob login --setup sam           # the first time, with the code an operator gave you
+fob login sam                   # after that; fob passwd changes the password
 
 fob set db/dev                  # asks for the value, or reads it from standard input
 fob get db/dev

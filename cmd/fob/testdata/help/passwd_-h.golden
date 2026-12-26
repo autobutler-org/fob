@@ -1,0 +1,17 @@
+$ fob passwd -h
+exit 0
+--- stdout
+usage: fob passwd
+
+Change the password of the person logged in and end all their other sessions. The
+passwords are asked for, or read from two lines of standard input: the current
+one, then the new one.
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

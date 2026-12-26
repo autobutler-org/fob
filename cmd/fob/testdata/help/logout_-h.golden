@@ -1,0 +1,11 @@
+$ fob logout -h
+exit 0
+--- stdout
+usage: fob logout
+
+End the session that 'fob login' started, on the server and on this machine.
+
+Environment:
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

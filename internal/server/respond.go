@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/envelope"
+	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
 )
@@ -25,6 +29,8 @@ type answer struct {
 	// reason is the denial reason, or the error type of a fault.
 	reason  string
 	message string
+	// retryAfter is set when trying again later can work.
+	retryAfter time.Duration
 }
 
 func answerFor(ctx context.Context, err error) answer {
@@ -33,23 +39,31 @@ func answerFor(ctx context.Context, err error) answer {
 		rejected = telemetry.OutcomeRejected
 		fault    = telemetry.OutcomeFault
 	)
+	if t, ok := errors.AsType[*store.ThrottledError](err); ok {
+		return answer{http.StatusTooManyRequests, telemetry.OutcomeThrottled, "", "too many failed logins: wait, then try again", t.Wait}
+	}
 	known := []struct {
 		err error
 		answer
 	}{
-		{errNoToken, answer{http.StatusUnauthorized, denied, reasonNoToken, "log in first: send a token"}},
-		{store.ErrNoSession, answer{http.StatusUnauthorized, denied, reasonBadToken, "this session has ended or never existed: log in again"}},
-		{errDenied, answer{http.StatusForbidden, denied, reasonNotAllowed, "your role does not allow this, or there is no such secret: ask whoever keeps the server config"}},
-		{store.ErrNotFound, answer{http.StatusNotFound, rejected, "", "there is no such secret or version: check `fob ls` and `fob history`"}},
-		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route"}},
-		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry"}},
-		{store.ErrInvalid, answer{http.StatusBadRequest, rejected, "", "not accepted: names are 1 to 63 lowercase letters, digits, dots, dashes or underscores; a version needs at least one field and at most 64 KiB; versions start at 1"}},
-		{errBadRequest, answer{http.StatusBadRequest, rejected, "", "the request is not valid: send UTF-8 JSON whose values are strings"}},
-		{errTooLarge, answer{http.StatusRequestEntityTooLarge, rejected, "", "the request is over 128 KiB"}},
-		{errStopping, answer{http.StatusServiceUnavailable, fault, "stopping", "this server is stopping: try again"}},
-		{envelope.ErrOpen, answer{http.StatusInternalServerError, fault, "decrypt", "stored data does not decrypt: tell whoever runs the server"}},
-		{store.ErrWrongRootKey, answer{http.StatusInternalServerError, fault, "root_key", "this server lacks the store's root key: tell whoever runs it"}},
-		{store.ErrNoSessionKey, answer{http.StatusInternalServerError, fault, "session_key", "the store has no session key: whoever runs the server must run `fob keys init` again"}},
+		{errNoToken, answer{http.StatusUnauthorized, denied, reasonNoToken, "log in first: send a token", 0}},
+		{store.ErrNoSession, answer{http.StatusUnauthorized, denied, reasonBadToken, "this session has ended or never existed: log in again", 0}},
+		{errDenied, answer{http.StatusForbidden, denied, reasonNotAllowed, "your role does not allow this, or there is no such secret: ask whoever keeps the server config", 0}},
+		{store.ErrLogin, answer{http.StatusUnauthorized, denied, reasonBadLogin, "login failed: check the username and the password or setup code, or ask an operator for `fob user reset`", 0}},
+		{password.ErrBusy, answer{http.StatusServiceUnavailable, telemetry.OutcomeThrottled, "", "too many people are logging in: try again", time.Second}},
+		{password.ErrWeak, answer{http.StatusBadRequest, rejected, "", "use a password of 15 to 128 characters that does not contain the username", 0}},
+		{store.ErrTaken, answer{http.StatusConflict, rejected, "", "that username has an account already, and usernames are not reused: use another, or `fob user reset`", 0}},
+		{store.ErrDisabled, answer{http.StatusConflict, rejected, "", "this account is disabled for good: use another username", 0}},
+		{store.ErrNotFound, answer{http.StatusNotFound, rejected, "", "not found: check the name with `fob ls`, `fob history`, `fob user ls` or `fob session ls`", 0}},
+		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route", 0}},
+		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry", 0}},
+		{store.ErrInvalid, answer{http.StatusBadRequest, rejected, "", "not accepted: names are 1 to 63 lowercase letters, digits, dots, dashes or underscores; a version needs at least one field and at most 64 KiB; versions start at 1", 0}},
+		{errBadRequest, answer{http.StatusBadRequest, rejected, "", "the request is not valid: send UTF-8 JSON whose values are strings", 0}},
+		{errTooLarge, answer{http.StatusRequestEntityTooLarge, rejected, "", "the request is over 128 KiB", 0}},
+		{errStopping, answer{http.StatusServiceUnavailable, fault, "stopping", "this server is stopping: try again", time.Second}},
+		{envelope.ErrOpen, answer{http.StatusInternalServerError, fault, "decrypt", "stored data does not decrypt: tell whoever runs the server", 0}},
+		{store.ErrWrongRootKey, answer{http.StatusInternalServerError, fault, "root_key", "this server lacks the store's root key: tell whoever runs it", 0}},
+		{store.ErrNoSessionKey, answer{http.StatusInternalServerError, fault, "session_key", "the store has no session key: whoever runs the server must run `fob keys init` again", 0}},
 	}
 	for _, k := range known {
 		if errors.Is(err, k.err) {
@@ -58,11 +72,11 @@ func answerFor(ctx context.Context, err error) answer {
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
-		return answer{499, rejected, "", "canceled"} // the client left; nobody reads this
+		return answer{499, rejected, "", "canceled", 0} // the client left; nobody reads this
 	case store.Unavailable(err):
-		return answer{http.StatusServiceUnavailable, fault, "database_unavailable", "the server cannot reach its database: try again"}
+		return answer{http.StatusServiceUnavailable, fault, "database_unavailable", "the server cannot reach its database: try again", time.Second}
 	}
-	return answer{http.StatusInternalServerError, fault, "internal", "internal error: tell whoever runs the server"}
+	return answer{http.StatusInternalServerError, fault, "internal", "internal error: tell whoever runs the server", 0}
 }
 
 // respond writes body, or the answer for err.
@@ -78,8 +92,8 @@ func respond(w http.ResponseWriter, req *http.Request, body any, err error) {
 		case telemetry.OutcomeFault:
 			info.ErrorType = a.reason
 		}
-		if a.status == http.StatusServiceUnavailable {
-			w.Header().Set("Retry-After", "1")
+		if a.retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(a.retryAfter.Seconds()))))
 		}
 		status, body = a.status, map[string][]string{"errors": {a.message}}
 	}

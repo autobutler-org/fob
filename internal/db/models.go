@@ -8,6 +8,24 @@ import (
 	"time"
 )
 
+type Account struct {
+	Username       string
+	Password       []byte
+	Revision       int64
+	Disabled       bool
+	SetupMac       []byte
+	SetupExpiresAt *time.Time
+	CreatedAt      time.Time
+}
+
+type LoginLimit struct {
+	Key      []byte
+	Account  []byte
+	Failures int32
+	Since    time.Time
+	NextAt   time.Time
+}
+
 type Secret struct {
 	Project          string
 	Secret           string

@@ -1,0 +1,151 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/store"
+)
+
+// login takes a password, or a setup code and the password it is to set. It
+// is the only route besides the probes that needs no session.
+func (s *Server) login(req *http.Request, _ caller) (any, error) {
+	var in struct {
+		Username    string `json:"username"`
+		Password    string `json:"password"`
+		SetupCode   string `json:"setup_code"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := decode(req, &in); err != nil {
+		return nil, err
+	}
+	var token redact.Value
+	var session store.Session
+	var err error
+	if in.SetupCode != "" {
+		token, session, err = s.accounts.Setup(req.Context(), in.Username, value(in.SetupCode), value(in.NewPassword), req.RemoteAddr)
+	} else {
+		token, session, err = s.accounts.Login(req.Context(), in.Username, value(in.Password), req.RemoteAddr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, names := policy.OfPerson(s.roles, session.Identity)
+	return map[string]any{"auth": map[string]any{
+		"client_token": string(token.Reveal()), "accessor": session.ID, "policies": names,
+		"expire_time": session.ExpiresAt.UTC().Format(time.RFC3339),
+	}}, nil
+}
+
+func (s *Server) changePassword(req *http.Request, who caller) (any, error) {
+	if who.Method != store.MethodPassword {
+		return nil, errDenied
+	}
+	var in struct {
+		Current string `json:"current_password"`
+		New     string `json:"new_password"`
+	}
+	if err := decode(req, &in); err != nil {
+		return nil, err
+	}
+	return nil, s.accounts.ChangePassword(req.Context(), who.Session, value(in.Current), value(in.New), req.RemoteAddr)
+}
+
+func value(s string) redact.Value { return redact.New([]byte(s)) }
+
+// manages wraps a handler that only a role with accounts: true may use.
+func manages(handle func(*Server, *http.Request) (any, error)) func(*Server, *http.Request, caller) (any, error) {
+	return func(s *Server, req *http.Request, who caller) (any, error) {
+		if !who.role.Accounts {
+			return nil, errDenied
+		}
+		return handle(s, req)
+	}
+}
+
+func (s *Server) listUsers(req *http.Request) (any, error) {
+	accounts, err := s.store.Accounts(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	users := make([]map[string]any, len(accounts))
+	for i, a := range accounts {
+		state := "waiting for setup"
+		switch {
+		case a.Disabled:
+			state = "disabled"
+		case a.HasPassword:
+			state = "active"
+		}
+		_, names := policy.OfPerson(s.roles, a.Username)
+		users[i] = map[string]any{"username": a.Username, "state": state, "roles": names, "created_time": a.CreatedAt.UTC().Format(time.RFC3339)}
+	}
+	return data(map[string]any{"users": users}), nil
+}
+
+func (s *Server) addUser(req *http.Request) (any, error) {
+	var in struct {
+		Username string `json:"username"`
+	}
+	if err := decode(req, &in); err != nil {
+		return nil, err
+	}
+	code, expires, err := s.store.AddAccount(req.Context(), in.Username)
+	return s.setupCode(in.Username, code, expires, err)
+}
+
+func (s *Server) resetUser(req *http.Request) (any, error) {
+	username := req.PathValue("username")
+	code, expires, err := s.store.ResetAccount(req.Context(), username)
+	return s.setupCode(username, code, expires, err)
+}
+
+func (s *Server) setupCode(username string, code redact.Value, expires time.Time, err error) (any, error) {
+	if err != nil {
+		return nil, err
+	}
+	_, names := policy.OfPerson(s.roles, username)
+	return data(map[string]any{"setup_code": string(code.Reveal()), "expire_time": expires.UTC().Format(time.RFC3339), "roles": names}), nil
+}
+
+func (s *Server) disableUser(req *http.Request) (any, error) {
+	return nil, s.store.DisableAccount(req.Context(), req.PathValue("username"))
+}
+
+func (s *Server) unlockUser(req *http.Request) (any, error) {
+	return nil, s.store.UnlockAccount(req.Context(), req.PathValue("username"))
+}
+
+func (s *Server) listSessions(req *http.Request) (any, error) {
+	list, err := s.store.Sessions(req.Context())
+	if err != nil {
+		return nil, err
+	}
+	sessions := make([]map[string]any, len(list))
+	for i, v := range list {
+		names := []string{v.Role}
+		if v.Method == store.MethodPassword {
+			_, names = policy.OfPerson(s.roles, v.Identity)
+		}
+		sessions[i] = map[string]any{
+			"accessor": v.ID, "display_name": v.Identity, "method": v.Method, "policies": names, "expire_time": v.ExpiresAt.UTC().Format(time.RFC3339),
+		}
+	}
+	return data(map[string]any{"sessions": sessions}), nil
+}
+
+func (s *Server) revokeSession(req *http.Request) (any, error) {
+	err := s.store.EndSession(req.Context(), req.PathValue("id"))
+	if errors.Is(err, store.ErrNoSession) {
+		return nil, store.ErrNotFound // the caller's own session is fine
+	}
+	return nil, err
+}
+
+func (s *Server) revokeSessionsOf(req *http.Request) (any, error) {
+	n, err := s.store.EndSessionsOf(req.Context(), req.PathValue("username"))
+	return data(map[string]any{"ended": n}), err
+}

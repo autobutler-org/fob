@@ -17,9 +17,20 @@ Commands:
   rollback              Make an older version current again.
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
+  login                 Log in with a username and password.
+  logout                End the session and forget the login.
+  passwd                Change your password.
   whoami                Show the login in use.
   doctor                Check the setup and say how to fix it.
   serve                 Run the server.
+  user add              Create an account and print its setup code.
+  user ls               List the accounts.
+  user reset            Take away a password and print a new setup code.
+  user disable          End an account for good.
+  user unlock           Let someone log in again after too many failures.
+  session ls            List the open sessions.
+  session revoke        End a session, or all of a person's.
+  admin bootstrap       Create or recover an administrator, from where the server runs.
   admin token           Issue a session without logging in, from where the server runs.
   keys init             Create the store, and its root key if there is none yet.
   keys reroot           Put the store under a new root key.

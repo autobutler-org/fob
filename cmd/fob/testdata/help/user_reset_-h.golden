@@ -1,0 +1,18 @@
+$ fob user reset -h
+exit 0
+--- stdout
+usage: fob user reset <username>
+
+Take away an account's password, end its sessions, and print a one-time code,
+good for 24 hours, to choose another with.
+
+It needs a role with accounts: true.
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

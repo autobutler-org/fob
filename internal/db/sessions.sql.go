@@ -44,6 +44,25 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const deleteSessionsOf = `-- name: DeleteSessionsOf :execrows
+DELETE FROM sessions WHERE method = $1 AND identity = $2 AND id <> $3
+`
+
+type DeleteSessionsOfParams struct {
+	Method   string
+	Identity string
+	Keep     string
+}
+
+// Ends the sessions of one identity, but for the one named keep.
+func (q *Queries) DeleteSessionsOf(ctx context.Context, arg DeleteSessionsOfParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSessionsOf, arg.Method, arg.Identity, arg.Keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertSession = `-- name: InsertSession :exec
 INSERT INTO sessions (id, method, identity, role, created_at, expires_at, mac)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -70,6 +89,47 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.Mac,
 	)
 	return err
+}
+
+const listSessions = `-- name: ListSessions :many
+SELECT id, method, identity, role, created_at, expires_at FROM sessions
+WHERE expires_at > now() ORDER BY identity, created_at
+`
+
+type ListSessionsRow struct {
+	ID        string
+	Method    string
+	Identity  string
+	Role      string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+func (q *Queries) ListSessions(ctx context.Context) ([]ListSessionsRow, error) {
+	rows, err := q.db.Query(ctx, listSessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionsRow{}
+	for rows.Next() {
+		var i ListSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Method,
+			&i.Identity,
+			&i.Role,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const readSession = `-- name: ReadSession :one

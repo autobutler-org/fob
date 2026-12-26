@@ -22,11 +22,14 @@ tls:
   key: /run/fob/tls.key
 database:
   url_file: /run/fob/database-url  # one line; read again for each new connection
-  pool: 10                         # default; the most connections one server opens
+  pool: 10                         # default; the most connections one server opens, at least 2
+proxy_protocol: [10.0.0.0/8]       # default none; load balancers whose PROXY header is believed
 root_keys: [/run/fob/root.key]     # a second one only while changing it, see keys.md
 root_key_group_readable: false     # default; true for how Kubernetes mounts files with an fsGroup
 roles:
+  administrators: {people: [sam], accounts: true}
   developers:
+    people: [dana]
     allow:
       - {project: "*", env: [dev], can: write}
       - {project: quark, env: [prod], secrets: [db], can: check}
@@ -45,9 +48,45 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
 
+`people` lists the usernames that hold a role, and a person has everything all their roles allow. `accounts: true`
+allows the `fob user` and `fob session` commands. Someone who can reset a password can log in as its owner, so
+**`accounts` is worth every role any person holds**.
+
 Someone who may not see a secret gets the same answer whether or not it exists.
 
-## Logging in
+## People
+
+```sh
+fob admin bootstrap sam         # where the server runs: the first administrator, or a way back in
+fob user add dana               # anyone with accounts: true; prints a code for dana
+fob login --setup dana          # dana chooses a password with the code
+```
+
+A setup code works once, for 24 hours. A password has 15 to 128 characters and must not contain the username. There is
+no second factor: **whoever learns a password can do what its owner can until it is changed.** Keep Fob off the public
+internet.
+
+A login lasts 8 hours. Changing or resetting a password, or disabling an account, ends its sessions on every server at
+once. An account is never deleted and its username is never used again.
+
+Failed logins are counted in Postgres before the password is checked, over all servers:
+
+| Failures | Limit |
+| --- | --- |
+| Of one account from one address | 5, then a delay that doubles from 1 second to 15 minutes |
+| Of one account | 100 an hour |
+| From one address | 30 in 15 minutes |
+
+These let someone hold up another person's login on purpose. `fob user unlock` lifts it, and open sessions go on. An
+IPv6 address counts as its /64.
+
+**Behind a load balancer, set `proxy_protocol`** and turn on the PROXY protocol there. Otherwise everyone shares the
+balancer's address, and its limit. Every client in a listed network can claim any address, so list only the balancer.
+
+A server hashes at most four passwords at a time, 64 MiB each, and logins use at most half of its database connections,
+so a flood of them does not hold up reads. More have to wait, and get a 503 after two seconds.
+
+## Sessions without a login
 
 `fob admin token --role developers` prints a session token. It needs the config, the database and the root key, so only
 someone who already controls the server can run it. A session lasts an hour unless `--ttl` says otherwise, up to 24

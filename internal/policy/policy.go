@@ -7,6 +7,7 @@ package policy
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/autobutler-org/fob/internal/store"
@@ -52,6 +53,27 @@ type Rule struct {
 // Role is a named set of rules.
 type Role struct {
 	Allow []Rule `yaml:"allow"`
+	// People lists the usernames that hold the role.
+	People []string `yaml:"people"`
+	// Accounts allows managing accounts and sessions. Resetting a password
+	// lets the holder log in as that person, so it is worth every role any
+	// person holds.
+	Accounts bool `yaml:"accounts"`
+}
+
+// OfPerson returns everything username may do under roles, as one role, and
+// the names of the roles that say so.
+func OfPerson(roles map[string]Role, username string) (Role, []string) {
+	var all Role
+	names := []string{}
+	for _, name := range slices.Sorted(maps.Keys(roles)) {
+		if role := roles[name]; slices.Contains(role.People, username) {
+			names = append(names, name)
+			all.Allow = append(all.Allow, role.Allow...)
+			all.Accounts = all.Accounts || role.Accounts
+		}
+	}
+	return all, names
 }
 
 // Can reports whether the role allows verb on a.
@@ -67,6 +89,11 @@ func (r Role) Can(verb Verb, a store.Address) bool {
 // Validate returns every mistake in the role.
 func (r Role) Validate() error {
 	var errs []error
+	for _, username := range r.People {
+		if !store.ValidName(username) {
+			errs = append(errs, fmt.Errorf("people: %q is not a username", username))
+		}
+	}
 	for i, rule := range r.Allow {
 		fail := func(format string, args ...any) {
 			errs = append(errs, fmt.Errorf("allow[%d]: "+format, append([]any{i}, args...)...))

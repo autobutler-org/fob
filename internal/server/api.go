@@ -26,6 +26,8 @@ const (
 	opWrite   = "write"
 	opCheck   = "check"
 	opSession = "session"
+	opLogin   = "login"
+	opAccount = "account"
 )
 
 // Denial reasons, as telemetry names them.
@@ -33,6 +35,7 @@ const (
 	reasonNoToken    = "no_token"
 	reasonBadToken   = "bad_token"
 	reasonNotAllowed = "not_allowed"
+	reasonBadLogin   = "bad_login"
 )
 
 var (
@@ -47,7 +50,8 @@ var (
 // caller is who sent the request, as of this request.
 type caller struct {
 	store.Session
-	role policy.Role
+	role  policy.Role
+	roles []string // the names of what role is made of
 }
 
 // route is one entry of the API.
@@ -56,6 +60,9 @@ type route struct {
 	operation string
 	handle    func(*Server, *http.Request, caller) (any, error)
 }
+
+// loginRoute is the one route of the API that is open to anyone.
+const loginRoute = "POST /v1/fob/login"
 
 func routes() []route {
 	const (
@@ -75,6 +82,16 @@ func routes() []route {
 		{"GET /v1/auth/token/lookup-self", opSession, (*Server).lookupSelf},
 		{"POST /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
 		{"PUT /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
+		{loginRoute, opLogin, (*Server).login},
+		{"POST /v1/fob/password", opAccount, (*Server).changePassword},
+		{"GET /v1/fob/users", opAccount, manages((*Server).listUsers)},
+		{"POST /v1/fob/users", opAccount, manages((*Server).addUser)},
+		{"POST /v1/fob/users/{username}/reset", opAccount, manages((*Server).resetUser)},
+		{"POST /v1/fob/users/{username}/disable", opAccount, manages((*Server).disableUser)},
+		{"POST /v1/fob/users/{username}/unlock", opAccount, manages((*Server).unlockUser)},
+		{"DELETE /v1/fob/users/{username}/sessions", opAccount, manages((*Server).revokeSessionsOf)},
+		{"GET /v1/fob/sessions", opAccount, manages((*Server).listSessions)},
+		{"DELETE /v1/fob/sessions/{id}", opAccount, manages((*Server).revokeSession)},
 	}
 }
 
@@ -88,10 +105,13 @@ func (s *Server) Handler() http.Handler {
 			defer cancel()
 			req = req.WithContext(ctx)
 			req.Body = http.MaxBytesReader(w, req.Body, maxBody)
-			who, err := s.authenticate(req)
-			if err != nil {
-				respond(w, req, nil, err)
-				return
+			who := caller{Session: store.Session{Method: store.MethodPassword}}
+			if r.pattern != loginRoute {
+				var err error
+				if who, err = s.authenticate(req); err != nil {
+					respond(w, req, nil, err)
+					return
+				}
 			}
 			telemetry.Describe(ctx).AuthMethod = who.Method
 			body, err := r.handle(s, req, who)
@@ -142,7 +162,11 @@ func (s *Server) authenticate(req *http.Request) (caller, error) {
 		return caller{}, err
 	}
 	// A role that is no longer in the config allows nothing.
-	return caller{session, s.roles[session.Role]}, nil
+	if session.Method == store.MethodPassword {
+		role, names := policy.OfPerson(s.roles, session.Identity)
+		return caller{session, role, names}, nil
+	}
+	return caller{session, s.roles[session.Role], []string{session.Role}}, nil
 }
 
 // address returns the secret req names if the caller may use verb on it. A
@@ -283,7 +307,7 @@ func (s *Server) listSecrets(req *http.Request, who caller) (any, error) {
 
 func (s *Server) lookupSelf(_ *http.Request, who caller) (any, error) {
 	return data(map[string]any{
-		"accessor": who.ID, "display_name": who.Identity, "method": who.Method, "policies": []string{who.Role},
+		"accessor": who.ID, "display_name": who.Identity, "method": who.Method, "policies": who.roles,
 		"creation_time": who.CreatedAt.Unix(), "expire_time": who.ExpiresAt.UTC().Format(time.RFC3339),
 		"ttl": max(0, int64(time.Until(who.ExpiresAt).Seconds())),
 	}), nil
