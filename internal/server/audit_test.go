@@ -229,6 +229,9 @@ func TestAuditDoesNotDependOnTelemetry(t *testing.T) {
 	var on, off []string
 	t.Run("on", func(t *testing.T) { exportTo(t, c.URL); on = run(t) })
 	t.Run("off", func(t *testing.T) { clearOTel(t); t.Setenv("OTEL_SDK_DISABLED", "true"); off = run(t) })
+	if on == nil && off == nil {
+		t.SkipNow() // as both did, for want of a database
+	}
 	if !slices.Equal(on, off) {
 		t.Errorf("with telemetry %q, without %q", on, off)
 	}
