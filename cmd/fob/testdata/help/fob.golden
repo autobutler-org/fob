@@ -10,6 +10,10 @@ Usage:
   fob [-h | --help]
 
 Commands:
-  version  Print the version stamped into this binary.
+  keys init    Create the store, and its root key if there is none yet.
+  keys reroot  Put the store under a new root key.
+  keys rotate  Replace the key-encryption key and rewrap everything under it.
+  migrate      Create or update the database schema.
+  version      Print the version stamped into this binary.
 
 Run 'fob <command> --help' for a command's usage.

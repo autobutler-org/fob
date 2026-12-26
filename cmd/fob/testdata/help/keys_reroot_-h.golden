@@ -1,0 +1,34 @@
+$ fob keys reroot -h
+exit 0
+--- stdout
+usage: fob keys reroot [flags]
+
+Change the root key while servers keep running:
+
+  1. Run this command. If the new root key file does not exist, it is written
+     and nothing else happens.
+  2. Give every server both root key files and restart them one at a time.
+  3. Run this command again with --servers-have-both. The store changes over.
+  4. Remove the old root key from every server. Keep it as long as you keep
+     backups made under it.
+
+A server that lacks the new key cannot read anything after step 3. Repeating a
+step is safe.
+
+Flags:
+  --new-root-key-file FILE
+      the new root key file (required)
+  --root-key-file FILE
+      the store's root key file: 32 random bytes that only its owner can read
+      (required)
+  --root-key-group-readable
+      accept a root key file its group can read, as Kubernetes mounts a secret
+      for a pod with an fsGroup
+  --servers-have-both
+      confirm that every running server holds both root keys
+
+Environment:
+  FOB_DATABASE_URL
+      The postgres:// URL of the store's database. It is not a flag because it
+      can hold a password.
+--- stderr

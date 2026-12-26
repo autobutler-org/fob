@@ -1,0 +1,12 @@
+$ fob keys --help
+exit 0
+--- stdout
+usage: fob keys <command>
+
+Commands:
+  keys init    Create the store, and its root key if there is none yet.
+  keys reroot  Put the store under a new root key.
+  keys rotate  Replace the key-encryption key and rewrap everything under it.
+
+Run 'fob keys <command> --help' for a command's usage.
+--- stderr

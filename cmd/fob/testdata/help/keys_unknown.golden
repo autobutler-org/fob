@@ -1,0 +1,6 @@
+$ fob keys nope
+exit 2
+--- stdout
+--- stderr
+fob: unknown command "keys nope"
+Run 'fob keys --help' for its commands.

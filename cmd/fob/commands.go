@@ -24,6 +24,8 @@ type command struct {
 	summary string
 	// about is the text under the synopsis.
 	about string
+	// env is the help's Environment section.
+	env string
 	// setup defines the command's flags on fs and returns what runs it.
 	setup func(fs *flag.FlagSet) runner
 }
@@ -41,6 +43,10 @@ type streams struct {
 // commands is the command table, in the order help lists it.
 func commands() []command {
 	return []command{
+		keysInitCommand(),
+		keysRerootCommand(),
+		keysRotateCommand(),
+		migrateCommand(),
 		versionCommand(),
 	}
 }
@@ -209,6 +215,9 @@ func (c command) usage() string {
 			}
 			b.WriteString(line + "\n" + wrap(text, "      ", 78))
 		})
+	}
+	if c.env != "" {
+		fmt.Fprintf(&b, "\nEnvironment:\n%s\n", c.env)
 	}
 	return b.String()
 }
