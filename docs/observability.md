@@ -14,7 +14,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
 - A caller's `traceparent` is continued. Baggage and `tracestate` are ignored.
 - The CLI sends nothing, even when these variables are set.
 
-No secret value, secret name, field, project, user or URL is ever in a trace, metric or log. An environment is in
+No secret value, secret name, field, project, user or URL is ever in a trace, metric or log. The one exception is the copy
+of the audit log on standard output, whose lines have `"msg":"audit"`. It names people and secrets, never values, and is
+not sent through OpenTelemetry. See [audit.md](audit.md). An environment is in
 `fob.secret.states` only, and only by a name from the server config.
 
 ## Metrics
@@ -31,6 +33,8 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.password.hash.wait.duration` | histogram | s | `fob.outcome` | Time spent waiting for one of the four passwords hashed at a time |
 | `fob.secret.states` | gauge | {secret} | `fob.environment`, `fob.secret.state` | Declared secrets that are not retired, read from Postgres. Every server reports the same numbers, so take the maximum over servers and not the sum. Absent while Postgres is down |
 | `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included |
+| `fob.audit.write.failures` | counter | {failure} | none | Entries that could not be written to the audit log. The request got an error and did nothing |
+| `fob.audit.unsealed.age` | gauge | s | none | Age of the oldest audit entry that is in no seal, 0 if there is none. Every server reports the same, so take the maximum |
 | `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
 | `db.client.operation.duration` | histogram | s | `db.system.name`, `db.operation.name`, `error.type` | Time of one query, by its fixed name |
 | `db.client.connection.count` | up-down counter | {connection} | `db.client.connection.pool.name`, `db.client.connection.state` | Database connections |
@@ -56,7 +60,7 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job or a pod, `bad_jwt` (malformed, signature, algorithm, issuer or audience), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `other` for the rest together |
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `n/a` (marked `not_applicable`) |
-| `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
+| `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `audit`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
 
 ## Alerts
 
@@ -65,6 +69,9 @@ probe `/v1/fob/health` from outside as well.
 
 A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying
 above zero means the pool is full.
+
+Alert on any `fob.audit.write.failures`, and on `fob.audit.unsealed.age` over a minute: no server can seal the audit log,
+or one found that it was tampered with and logged that.
 
 ## Health endpoints
 

@@ -33,6 +33,7 @@ type instruments struct {
 	poolWait          metric.Float64Histogram
 	poolPending       metric.Int64UpDownCounter
 	poolTimeouts      metric.Int64Counter
+	auditFailures     metric.Int64Counter
 }
 
 func newInstruments(m metric.Meter) (*instruments, error) {
@@ -65,6 +66,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		poolWait:          histogram("db.client.connection.wait_time", "Time spent getting a connection from the pool."),
 		poolPending:       active("db.client.connection.pending_requests", "{request}", "Requests waiting for a connection."),
 		poolTimeouts:      counter("db.client.connection.timeouts", "{timeout}", "Requests that gave up waiting for a connection."),
+		auditFailures:     counter("fob.audit.write.failures", "{failure}", "Entries that could not be written to the audit log."),
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("create the instruments: %w", err)
@@ -122,8 +124,32 @@ func (t *Telemetry) Watch(pool *pgxpool.Pool) error {
 	return nil
 }
 
-// secretsTimeout is how long one collection may spend counting secrets.
-const secretsTimeout = 2 * time.Second
+// AuditFailure counts an entry that could not be written to the audit log.
+func (t *Telemetry) AuditFailure(ctx context.Context) {
+	t.instruments.auditFailures.Add(context.WithoutCancel(ctx), 1)
+}
+
+// WatchAudit reports, at each collection, how old the oldest entry of the audit
+// log is that no seal has yet. While age fails nothing is reported.
+func (t *Telemetry) WatchAudit(age func(context.Context) (time.Duration, error)) error {
+	_, err := t.instruments.meter.Float64ObservableGauge("fob.audit.unsealed.age", metric.WithUnit("s"),
+		metric.WithDescription("Age of the oldest audit entry that is not sealed."),
+		metric.WithFloat64Callback(func(ctx context.Context, o metric.Float64Observer) error {
+			ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+			defer cancel()
+			if oldest, err := age(ctx); err == nil {
+				o.Observe(oldest.Seconds())
+			}
+			return nil
+		}))
+	if err != nil {
+		return fmt.Errorf("create the audit gauge: %w", err)
+	}
+	return nil
+}
+
+// queryTimeout is how long one collection may spend on each query of its own.
+const queryTimeout = 2 * time.Second
 
 // SecretCount is how many secrets have one status in one environment. Both are
 // words from the code or the server config, never what a client sent.
@@ -145,7 +171,7 @@ func (t *Telemetry) WatchSecrets(count func(context.Context) ([]SecretCount, err
 		return fmt.Errorf("create the secret gauge: %w", err)
 	}
 	_, err = m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
-		ctx, cancel := context.WithTimeout(ctx, secretsTimeout)
+		ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 		defer cancel()
 		counts, err := count(ctx)
 		if err != nil {

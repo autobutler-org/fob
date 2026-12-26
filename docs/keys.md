@@ -3,6 +3,7 @@
 ```text
 root key       32 random bytes in a file, never in the database
  ├─ session key random; in the store row, encrypted by the root key; authenticates sessions
+ ├─ audit key   random; in the store row, encrypted by the root key; authenticates the audit log
  └─ KEK        random, one at a time; in the store row, encrypted by the root key
      ├─ password hashes
      ├─ each project's shape
@@ -33,7 +34,7 @@ fob keys init --root-key-file root.key
 
 The URL must have `sslmode=verify-full`. A database on the same machine can have `sslmode=disable` instead.
 
-`fob keys init` is safe to repeat. Run it again after an upgrade that says the store has no session key.
+`fob keys init` is safe to repeat. Run it again after an upgrade that says the store has no session key or no audit key.
 
 **Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
 
@@ -61,9 +62,16 @@ A server that does not hold the new key cannot read anything after step 3. It re
 keep running, and everyone has to log in again. Setup codes that were not used yet stop working: `fob user reset` makes
 another.
 
+## The audit key
+
+It is never replaced, because older entries of [the audit log](audit.md) could not be checked without it. Changing the
+root key encrypts it again.
+
 ## If someone copied the root key and the database
 
-They can read every secret in the copy, and no change of keys takes that back. With the session key from the copy they
+They can read every secret in the copy, and no change of keys takes that back. They also have the audit key: if they can
+write to the database as well, they can change the audit log so that it still verifies. Compare it with the copy in the
+servers' output. With the session key from the copy they
 could also make sessions of their own for as long as that key is in use. In this order:
 
 1. Change the root key, as above.

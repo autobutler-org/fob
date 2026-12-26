@@ -29,10 +29,11 @@ internal/server/    HTTP routes, listeners, health and shutdown; asks policy, ca
 internal/client/    the CLI's side of the API; no telemetry
 internal/db/        pgx pool, embedded numbered migrations (migrations/), sqlc output (generated); no rules, no plaintext
 internal/db/dbtest/ a Postgres schema per test, and pools that stand in for servers
-internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, and changing the KEK and root key
+internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, the audit log and its seals, and
+                    changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
-docs/               manifest.md (fob.yaml and the shape); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
+docs/               manifest.md (fob.yaml and the shape); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
 .github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, make check, govulncheck), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
@@ -60,6 +61,10 @@ Two rules in `internal/store` keep servers from crossing each other. Keep them w
   project's `shapes` row (`FOR SHARE` for a write, `FOR UPDATE` for an apply), then the `secrets` row. Always in that order.
 - Every read gets the wrapped KEK in the same statement as the row it wraps.
 
+Everything a caller asks for goes through `store.Do`, `Start` or `Record`, which write its entry of the audit log in the
+same transaction. Nothing may leave the server or the CLI before they succeed. A new table needs a grant in
+`internal/db/grant.go`.
+
 Migrations are forward only. A server of the previous release may still be running when one is applied, so a migration
 must not break it: add first, remove in a later release.
 
@@ -72,8 +77,9 @@ must not break it: add first, remove in a later release.
 - Telemetry and API errors never carry a secret's name, field, project, environment or identity, or an error's text. The
   API answers errors with fixed text from `internal/server/respond.go`. The one exception is `fob.secret.states`, which
   has environments that the server config names.
-- A new route goes into `routes()` in `internal/server/api.go`. `TestCanaries` then drives it; give it a marker for every
-  new input.
+- A new route goes into `routes()` in `internal/server/api.go`, with the word the audit log has for it. `TestCanaries`
+  and `TestEveryRequestHasOneEntry` then drive it; give it a marker for every new input.
+- The copy of the audit log on standard output has names in it, so it goes through `Unexported()` and nothing else does.
 - A caller who may not see a secret gets the same answer whether or not it exists.
 
 ## Go conventions

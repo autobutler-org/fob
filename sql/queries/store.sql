@@ -1,5 +1,6 @@
 -- name: InitStore :execrows
-INSERT INTO store (id, kek_id, wrapped_kek, root_id, wrapped_session_key) VALUES (@id, @kek_id, @wrapped_kek, @root_id, @wrapped_session_key)
+INSERT INTO store (id, kek_id, wrapped_kek, root_id)
+VALUES (@id, @kek_id, @wrapped_kek, @root_id)
 ON CONFLICT DO NOTHING;
 
 -- name: ReadStore :one

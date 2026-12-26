@@ -98,7 +98,11 @@ Replace the secrets themselves in that case.`,
 					if err != nil {
 						return err
 					}
-					versions, err := st.RotateKEK(ctx)
+					var versions int
+					err = st.Do(ctx, store.Operator("key.rotate"), func(st *store.Store) (err error) {
+						versions, err = st.RotateKEK(ctx)
+						return err
+					})
 					if err != nil {
 						return err
 					}
@@ -138,7 +142,11 @@ used yet stop working.`,
 					if err != nil {
 						return err
 					}
-					ended, err := st.ReplaceSessionKey(ctx)
+					var ended int64
+					err = st.Do(ctx, store.Operator("key.new-session-key"), func(st *store.Store) (err error) {
+						ended, err = st.ReplaceSessionKey(ctx)
+						return err
+					})
 					if err != nil {
 						return err
 					}
@@ -203,7 +211,11 @@ step is safe.`,
 						fmt.Fprintf(s.out, "The store is unchanged. Give every server both root keys and restart them, then run this again with --servers-have-both.\n")
 						return nil
 					}
-					changed, err := st.Reroot(ctx, newRoot.ID)
+					var changed bool
+					err = st.Do(ctx, store.Operator("key.reroot"), func(st *store.Store) (err error) {
+						changed, err = st.Reroot(ctx, newRoot.ID)
+						return err
+					})
 					if err != nil {
 						return err
 					}

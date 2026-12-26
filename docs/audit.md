@@ -1,0 +1,66 @@
+# The audit log
+
+Every request to a server leaves one entry: logins, denials, reads, checks, writes, deletes, shape changes and
+administration. The entry is written in the same transaction as what it describes. **If it cannot be written, the request
+fails and returns nothing.** The commands that work where the server runs, `fob admin`, `fob keys` and `fob audit`, leave
+one too when they succeed.
+
+```sh
+fob audit --config /etc/fob/config.yaml             # the newest 100 entries, newest first
+fob audit --config /etc/fob/config.yaml --limit 5000 --json
+fob audit --config /etc/fob/config.yaml --verify    # exits 1 and names the first problem
+```
+
+`fob audit` needs the config, the database and the root key, so only someone who controls a server can run it.
+
+## An entry
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `time` | A number that grows, and Postgres's clock. A gap between numbers means nothing: a transaction that failed used it up |
+| `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify` |
+| `result`, `reason` | `ok`; or `denied`, `rejected`, `throttled` or `fault`, and why |
+| `method` | `password`, `github`, `kubernetes`, `admin` for a command where the server runs or its token, `none` without a valid login |
+| `subject` | A username; `acme/app run 812`, the repository and run ID of a GitHub job; `system:serviceaccount:quark:app`, a pod's service account |
+| `role`, `session` | The role, or all of a person's, and the ID of the session, which is not its token |
+| `address` | Where the client connected from. Behind a load balancer this needs `proxy_protocol`, see [server.md](server.md) |
+| `project`, `secret`, `environment`, `version` | What it was about |
+| `target` | The account or session an administrator acted on |
+| `trace_id` | The request's OpenTelemetry trace, also when nothing is exported |
+
+An entry never has a value, a field's name, a password, a code or a token. A username that has no account is left out,
+because people sometimes type their password there.
+
+## The copy
+
+Each server also prints its entries to standard output, one JSON line each with `"msg":"audit"`, after the transaction. Collect them
+somewhere that the people who run Postgres cannot change. A server that is killed at the wrong moment may not print an
+entry that is in the database. The copy is not sent through OpenTelemetry, and turning telemetry off changes nothing in
+the log.
+
+## What is detected
+
+Each entry has an HMAC under a key that Postgres never sees. About every 10 seconds one of the servers puts the new
+entries in a seal: an HMAC over them and the seal before. A signed row says which seal is the last. Requests never wait
+for this. `fob audit --verify` finds:
+
+- an entry that was changed, or that Fob did not write
+- an entry that was removed after it was sealed
+- a seal that was changed, removed, moved or added, including the last one
+
+It does not find:
+
+- **An entry that was removed before it was sealed.** That leaves only a gap in the numbers, as a failed transaction does.
+  Compare with the copy. `fob.audit.unsealed.age` says how long entries wait.
+- An old copy of the whole database put in place of the current one. The copy has the entries that are missing then.
+- Anything done by someone who has the root key and can write to the database. They can make valid entries.
+
+Servers that connect with [a database role of their own](server.md#the-servers-database-role) can add, seal and expire
+entries and cannot change one.
+
+## Retention
+
+Seals older than `audit_retention_days`, 365 unless the config says otherwise, are deleted with their entries. The signed row then says which seal was the
+last to expire, so the rest still verifies and `--verify` prints how far back the log goes. A server checks what it is about
+to delete, and deletes and seals nothing more once it finds tampering. All servers should have the same setting: the
+shortest one counts.

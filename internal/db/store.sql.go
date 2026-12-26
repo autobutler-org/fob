@@ -83,16 +83,16 @@ func (q *Queries) EnsureSecret(ctx context.Context, arg EnsureSecretParams) erro
 }
 
 const initStore = `-- name: InitStore :execrows
-INSERT INTO store (id, kek_id, wrapped_kek, root_id, wrapped_session_key) VALUES ($1, $2, $3, $4, $5)
+INSERT INTO store (id, kek_id, wrapped_kek, root_id)
+VALUES ($1, $2, $3, $4)
 ON CONFLICT DO NOTHING
 `
 
 type InitStoreParams struct {
-	ID                string
-	KekID             string
-	WrappedKek        []byte
-	RootID            string
-	WrappedSessionKey []byte
+	ID         string
+	KekID      string
+	WrappedKek []byte
+	RootID     string
 }
 
 func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, error) {
@@ -101,7 +101,6 @@ func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, er
 		arg.KekID,
 		arg.WrappedKek,
 		arg.RootID,
-		arg.WrappedSessionKey,
 	)
 	if err != nil {
 		return 0, err
@@ -326,7 +325,7 @@ func (q *Queries) LockSecret(ctx context.Context, arg LockSecretParams) (LockSec
 }
 
 const lockStoreForKeyChange = `-- name: LockStoreForKeyChange :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store FOR UPDATE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store FOR UPDATE
 `
 
 func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
@@ -340,12 +339,13 @@ func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
 		&i.RootID,
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
+		&i.WrappedAuditKey,
 	)
 	return i, err
 }
 
 const lockStoreForWrite = `-- name: LockStoreForWrite :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store FOR SHARE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store FOR SHARE
 `
 
 // Held until the write commits, so no key change can happen in between. A write
@@ -362,12 +362,13 @@ func (q *Queries) LockStoreForWrite(ctx context.Context) (Store, error) {
 		&i.RootID,
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
+		&i.WrappedAuditKey,
 	)
 	return i, err
 }
 
 const readMetadata = `-- name: ReadMetadata :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, s.metadata, s.metadata_revision
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, s.metadata, s.metadata_revision
 FROM store, secrets s
 WHERE s.project = $1 AND s.secret = $2 AND s.environment = $3
 `
@@ -395,6 +396,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 		&i.Store.RootID,
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
+		&i.Store.WrappedAuditKey,
 		&i.Metadata,
 		&i.MetadataRevision,
 	)
@@ -402,7 +404,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 }
 
 const readStore = `-- name: ReadStore :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key, wrapped_audit_key FROM store
 `
 
 func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
@@ -416,12 +418,13 @@ func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
 		&i.RootID,
 		&i.CreatedAt,
 		&i.WrappedSessionKey,
+		&i.WrappedAuditKey,
 	)
 	return i, err
 }
 
 const readVersion = `-- name: ReadVersion :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
 FROM store, secret_versions v
 WHERE v.project = $1 AND v.secret = $2 AND v.environment = $3
   AND CASE WHEN $4::bigint = 0 THEN v.state = 'current' ELSE v.version = $4::bigint END
@@ -457,6 +460,7 @@ func (q *Queries) ReadVersion(ctx context.Context, arg ReadVersionParams) (ReadV
 		&i.Store.RootID,
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
+		&i.Store.WrappedAuditKey,
 		&i.SecretVersion.Project,
 		&i.SecretVersion.Secret,
 		&i.SecretVersion.Environment,

@@ -56,7 +56,7 @@ stand for.`,
 					return true
 				}
 				if *path != "" {
-					checkServer(ctx, *path, report)
+					checkServer(ctx, *path, report, func(text string) { fmt.Fprintf(s.out, "note  %s\n", text) })
 				} else {
 					checkClient(ctx, report)
 				}
@@ -102,7 +102,7 @@ func checkClient(ctx context.Context, report func(string, error) bool) {
 // expiryNotice is how long before its end a certificate is reported.
 const expiryNotice = 14 * 24 * time.Hour
 
-func checkServer(ctx context.Context, path string, report func(string, error) bool) {
+func checkServer(ctx context.Context, path string, report func(string, error) bool, note func(string)) {
 	cfg, err := config.Load(path)
 	if !report("config", err) {
 		return
@@ -123,6 +123,9 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 	}
 	_, err = store.Open(ctx, pool, roots...)
 	report("root key opens the store", err)
+	if can, err := db.CanChangeAudit(ctx, pool); err == nil && can {
+		note("the server's database role could change the audit log: give it a role of its own with 'fob migrate --server-role'")
+	}
 }
 
 func checkCertificate(files config.TLS) error {

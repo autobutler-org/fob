@@ -42,6 +42,7 @@ const (
 	PurposeShape    Purpose = "shape"
 
 	PurposeSessionKey Purpose = "session-key"
+	PurposeAuditKey   Purpose = "audit-key"
 	PurposePassword   Purpose = "password-hash"
 )
 

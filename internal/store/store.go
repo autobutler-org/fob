@@ -3,7 +3,8 @@
 //
 // A Store holds the root keys and a connection pool and nothing else: any
 // number of them, in any number of processes, can share one database. It does
-// not know who is asking; authorization happens before it is called.
+// not decide who may ask; authorization happens before it is called. Do writes
+// down who asked, in the audit log.
 package store
 
 import (
@@ -48,6 +49,9 @@ var (
 	// ErrNoSessionKey is returned when the store was made by a release without
 	// sessions.
 	ErrNoSessionKey = errors.New("the store has no session key: run `fob keys init` again to add one")
+	// ErrNoAuditKey is returned when the store was made by a release without
+	// an audit log.
+	ErrNoAuditKey = errors.New("the store has no audit key: run `fob keys init` again to add one")
 	// ErrNoExpiry is returned for a write that needs an expiry date in the
 	// future and has none.
 	ErrNoExpiry = errors.New("it needs an expiry date in the future: pass --expires")
@@ -94,6 +98,10 @@ type Version struct {
 type Store struct {
 	pool  *pgxpool.Pool
 	roots []envelope.RootKey
+	// tx is the transaction of the action being audited, nil outside Do.
+	tx pgx.Tx
+	// copyTo is shown each entry of the audit log once it is committed.
+	copyTo func(Entry)
 }
 
 // Open returns a Store on pool. It takes the store's root key, and a second
@@ -103,15 +111,26 @@ func Open(ctx context.Context, pool *pgxpool.Pool, roots ...envelope.RootKey) (*
 	if err := db.CheckSchema(ctx, pool); err != nil {
 		return nil, err
 	}
-	s := &Store{pool, roots}
-	row, err := db.New(pool).ReadStore(ctx)
+	s := &Store{pool: pool, roots: roots}
+	row, err := s.queries().ReadStore(ctx)
 	if err != nil {
 		return nil, storeError(err)
 	}
 	if _, err := s.openKEK(row); err != nil {
 		return nil, err
 	}
+	if _, err := s.openAuditKey(row); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+// queries runs in the transaction of Do if there is one.
+func (s *Store) queries() *db.Queries {
+	if s.tx != nil {
+		return db.New(s.tx)
+	}
+	return db.New(s.pool)
 }
 
 // Put writes a new current version of a secret and returns its number. The
@@ -211,7 +230,7 @@ func (s *Store) read(ctx context.Context, a Address, number int64) (Version, err
 	if err := a.validate(); err != nil {
 		return Version{}, err
 	}
-	row, err := db.New(s.pool).ReadVersion(ctx, db.ReadVersionParams{
+	row, err := s.queries().ReadVersion(ctx, db.ReadVersionParams{
 		Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -335,7 +354,7 @@ func (s *Store) Metadata(ctx context.Context, a Address) (map[string]string, int
 	if err := a.validate(); err != nil {
 		return nil, 0, err
 	}
-	row, err := db.New(s.pool).ReadMetadata(ctx, db.ReadMetadataParams(a))
+	row, err := s.queries().ReadMetadata(ctx, db.ReadMetadataParams(a))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, 0, fmt.Errorf("%s: %w", a, ErrNotFound)
 	}
@@ -373,7 +392,7 @@ func (s *Store) History(ctx context.Context, a Address) (versions []Summary, lat
 	if err := a.validate(); err != nil {
 		return nil, 0, err
 	}
-	rows, err := db.New(s.pool).ListVersions(ctx, db.ListVersionsParams(a))
+	rows, err := s.queries().ListVersions(ctx, db.ListVersionsParams(a))
 	if err != nil {
 		return nil, 0, fmt.Errorf("list versions of %s: %w", a, err)
 	}
@@ -393,7 +412,7 @@ func (s *Store) List(ctx context.Context, project string) ([]Address, error) {
 	if !ValidName(project) {
 		return nil, fmt.Errorf("%w project name %q", ErrInvalid, project)
 	}
-	rows, err := db.New(s.pool).ListSecrets(ctx, project)
+	rows, err := s.queries().ListSecrets(ctx, project)
 	if err != nil {
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
@@ -466,7 +485,7 @@ func Unavailable(err error) bool {
 // inWrite runs f in a transaction that holds the store row FOR SHARE, so the
 // KEK it is given stays the current one until the write commits.
 func (s *Store) inWrite(ctx context.Context, f func(*db.Queries, kek) error) error {
-	return inTx(ctx, s.pool, func(q *db.Queries) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockStoreForWrite(ctx)
 		if err != nil {
 			return storeError(err)
@@ -479,12 +498,18 @@ func (s *Store) inWrite(ctx context.Context, f func(*db.Queries, kek) error) err
 	})
 }
 
-// inTx names the isolation level because the locking relies on it: at read
-// committed, a statement that waited for a lock sees what its holder wrote.
-func inTx(ctx context.Context, pool *pgxpool.Pool, f func(*db.Queries) error) error {
-	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return f(db.New(tx))
-	})
+// readCommitted is named because the locking relies on it: a statement that
+// waited for a lock sees what its holder wrote.
+var readCommitted = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+
+// inTx runs f in a transaction. Inside Do that is a savepoint, so an f that
+// fails leaves nothing behind there either.
+func (s *Store) inTx(ctx context.Context, f func(*db.Queries) error) error {
+	run := func(tx pgx.Tx) error { return f(db.New(tx)) }
+	if s.tx != nil {
+		return pgx.BeginFunc(ctx, s.tx, run)
+	}
+	return pgx.BeginTxFunc(ctx, s.pool, readCommitted, run)
 }
 
 func storeError(err error) error {

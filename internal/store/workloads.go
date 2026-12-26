@@ -21,7 +21,7 @@ func (h hashes) workload(from WorkloadSource) []byte {
 }
 
 func (s *Store) workloadLimit(ctx context.Context, from WorkloadSource) ([]byte, error) {
-	row, err := db.New(s.pool).ReadStore(ctx)
+	row, err := s.queries().ReadStore(ctx)
 	if err != nil {
 		return nil, storeError(err)
 	}
@@ -40,7 +40,7 @@ func (s *Store) CheckWorkloadLimit(ctx context.Context, from WorkloadSource) err
 	if err != nil {
 		return fmt.Errorf("check the login limit: %w", err)
 	}
-	row, err := db.New(s.pool).ReadLimit(ctx, key)
+	row, err := s.queries().ReadLimit(ctx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -59,7 +59,7 @@ func (s *Store) CountWorkloadFailure(ctx context.Context, from WorkloadSource) e
 	if err != nil {
 		return fmt.Errorf("count the login: %w", err)
 	}
-	q := db.New(s.pool)
+	q := s.queries()
 	if err := q.DeleteOldLimits(ctx); err != nil {
 		return fmt.Errorf("count the login: %w", err)
 	}

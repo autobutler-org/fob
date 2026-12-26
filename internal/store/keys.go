@@ -8,6 +8,7 @@ import (
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -47,23 +48,32 @@ func kekBinding(storeID, kekID, rootID string) envelope.Binding {
 	return envelope.Binding{StoreID: storeID, Purpose: envelope.PurposeKEK, Secret: kekID, WrappingKeyID: rootID}
 }
 
-// sessionKeyBinding is for the key that signs sessions. It is wrapped by the
-// root key and not the KEK, so replacing the KEK leaves sessions alone.
-func sessionKeyBinding(storeID, rootID string) envelope.Binding {
-	return envelope.Binding{StoreID: storeID, Purpose: envelope.PurposeSessionKey, WrappingKeyID: rootID}
+// rootBinding is for the two keys that the root key wraps besides the KEK: the
+// one that signs sessions and the one that authenticates the audit log.
+// Replacing the KEK leaves both alone.
+func rootBinding(p envelope.Purpose, storeID, rootID string) envelope.Binding {
+	return envelope.Binding{StoreID: storeID, Purpose: p, WrappingKeyID: rootID}
 }
 
 func (s *Store) openSessionKey(row db.Store) (redact.Value, error) {
-	if row.WrappedSessionKey == nil {
-		return redact.Value{}, ErrNoSessionKey
+	return s.openRootWrapped(row, envelope.PurposeSessionKey, row.WrappedSessionKey, ErrNoSessionKey)
+}
+
+func (s *Store) openAuditKey(row db.Store) (redact.Value, error) {
+	return s.openRootWrapped(row, envelope.PurposeAuditKey, row.WrappedAuditKey, ErrNoAuditKey)
+}
+
+func (s *Store) openRootWrapped(row db.Store, p envelope.Purpose, wrapped []byte, missing error) (redact.Value, error) {
+	if wrapped == nil {
+		return redact.Value{}, missing
 	}
 	for _, root := range s.roots {
 		if root.ID != row.RootID {
 			continue
 		}
-		key, err := envelope.Open(root.Key, sessionKeyBinding(row.ID, root.ID), row.WrappedSessionKey)
+		key, err := envelope.Open(root.Key, rootBinding(p, row.ID, root.ID), wrapped)
 		if err != nil {
-			return redact.Value{}, fmt.Errorf("unwrap the session key: %w", err)
+			return redact.Value{}, fmt.Errorf("unwrap the %s: %w", p, err)
 		}
 		return redact.New(key), nil
 	}
@@ -85,7 +95,8 @@ func (s *Store) openKEK(row db.Store) (kek, error) {
 }
 
 // Init creates the store under root. It reports false when the store already
-// exists under that key, and fails when it exists under another one.
+// exists under that key, and fails when it exists under another one. A store
+// that an earlier release made gets the keys it lacks.
 func Init(ctx context.Context, pool *pgxpool.Pool, root envelope.RootKey) (created bool, err error) {
 	if err := db.CheckSchema(ctx, pool); err != nil {
 		return false, err
@@ -95,57 +106,64 @@ func Init(ctx context.Context, pool *pgxpool.Pool, root envelope.RootKey) (creat
 	if err != nil {
 		return false, err
 	}
-	sessionKey, err := envelope.Seal(root.Key, sessionKeyBinding(k.storeID, root.ID), envelope.NewKey().Reveal())
-	if err != nil {
-		return false, err
+	sealNew := func(p envelope.Purpose, storeID string) ([]byte, error) {
+		return envelope.Seal(root.Key, rootBinding(p, storeID, root.ID), envelope.NewKey().Reveal())
 	}
-	n, err := db.New(pool).InitStore(ctx, db.InitStoreParams{
-		ID: k.storeID, KekID: k.id, WrappedKek: wrapped, RootID: root.ID, WrappedSessionKey: sessionKey,
-	})
-	if err != nil {
-		return false, fmt.Errorf("create store: %w", err)
-	}
-	if n == 0 {
-		s, err := Open(ctx, pool, root)
+	s := &Store{pool: pool, roots: []envelope.RootKey{root}}
+	err = pgx.BeginTxFunc(ctx, pool, readCommitted, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		n, err := q.InitStore(ctx, db.InitStoreParams{ID: k.storeID, KekID: k.id, WrappedKek: wrapped, RootID: root.ID})
 		if err != nil {
-			return false, err
+			return fmt.Errorf("create store: %w", err)
 		}
-		return false, s.addSessionKey(ctx, root)
-	}
-	return true, nil
-}
-
-// addSessionKey gives a store made before sessions existed its session key.
-func (s *Store) addSessionKey(ctx context.Context, root envelope.RootKey) error {
-	return inTx(ctx, s.pool, func(q *db.Queries) error {
+		created = n > 0
 		row, err := q.LockStoreForKeyChange(ctx)
 		if err != nil {
 			return storeError(err)
 		}
-		if row.WrappedSessionKey != nil {
+		if _, err := s.openKEK(row); err != nil {
+			return err
+		}
+		if row.WrappedSessionKey == nil {
+			sealed, err := sealNew(envelope.PurposeSessionKey, row.ID)
+			if err != nil {
+				return err
+			}
+			if err := q.SetSessionKey(ctx, sealed); err != nil {
+				return err
+			}
+		}
+		if row.WrappedAuditKey != nil {
 			return nil
 		}
-		if row.RootID != root.ID {
-			return ErrWrongRootKey
-		}
-		sealed, err := envelope.Seal(root.Key, sessionKeyBinding(row.ID, root.ID), envelope.NewKey().Reveal())
+		sealed, err := sealNew(envelope.PurposeAuditKey, row.ID)
 		if err != nil {
 			return err
 		}
-		return q.SetSessionKey(ctx, sealed)
+		if err := q.SetAuditKey(ctx, sealed); err != nil {
+			return err
+		}
+		if err := s.beginAudit(ctx, q); err != nil {
+			return err
+		}
+		return s.record(ctx, q, Operator("key.init"))
 	})
+	if err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // ReplaceSessionKey ends every session and makes a new key to authenticate the
 // next ones with. A session made with a copy of the old key no longer works.
 // It returns how many sessions it ended.
 func (s *Store) ReplaceSessionKey(ctx context.Context) (ended int64, err error) {
-	err = inTx(ctx, s.pool, func(q *db.Queries) error {
+	err = s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockStoreForKeyChange(ctx)
 		if err != nil {
 			return storeError(err)
 		}
-		sealed, err := s.sealSessionKey(row.ID, row.RootID, envelope.NewKey())
+		sealed, err := s.wrapUnderRoot(envelope.PurposeSessionKey, row.ID, row.RootID, envelope.NewKey())
 		if err != nil {
 			return err
 		}
@@ -168,7 +186,7 @@ func (s *Store) ReplaceSessionKey(ctx context.Context) (ended int64, err error) 
 // It is one transaction. Until it commits, every reader sees the old KEK and
 // the rows under it; afterwards, the new ones. Writers wait for it.
 func (s *Store) RotateKEK(ctx context.Context) (versions int, err error) {
-	err = inTx(ctx, s.pool, func(q *db.Queries) error {
+	err = s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockStoreForKeyChange(ctx)
 		if err != nil {
 			return storeError(err)
@@ -265,11 +283,11 @@ func (s *Store) RotateKEK(ctx context.Context) (versions int, err error) {
 	return versions, nil
 }
 
-// Reroot puts the KEK and the session key under the root key named newRootID, which must be one
-// the Store holds. It reports false when it already is. Every server must hold
+// Reroot puts the KEK, the session key and the audit key under the root key
+// named newRootID, which must be one the Store holds. It reports false when it already is. Every server must hold
 // both root keys before this runs; one that does not cannot read afterwards.
 func (s *Store) Reroot(ctx context.Context, newRootID string) (changed bool, err error) {
-	err = inTx(ctx, s.pool, func(q *db.Queries) error {
+	err = s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockStoreForKeyChange(ctx)
 		if err != nil {
 			return storeError(err)
@@ -287,13 +305,24 @@ func (s *Store) Reroot(ctx context.Context, newRootID string) (changed bool, err
 			if err != nil {
 				return err
 			}
-			sealed, err := s.sealSessionKey(row.ID, newRootID, key)
+			sealed, err := s.wrapUnderRoot(envelope.PurposeSessionKey, row.ID, newRootID, key)
 			if err != nil {
 				return err
 			}
 			if err := q.SetSessionKey(ctx, sealed); err != nil {
 				return err
 			}
+		}
+		key, err := s.openAuditKey(row)
+		if err != nil {
+			return err
+		}
+		sealed, err := s.wrapUnderRoot(envelope.PurposeAuditKey, row.ID, newRootID, key)
+		if err != nil {
+			return err
+		}
+		if err := q.SetAuditKey(ctx, sealed); err != nil {
+			return err
 		}
 		return s.saveKEK(ctx, q, k, newRootID)
 	})
@@ -303,10 +332,10 @@ func (s *Store) Reroot(ctx context.Context, newRootID string) (changed bool, err
 	return changed, nil
 }
 
-func (s *Store) sealSessionKey(storeID, rootID string, key redact.Value) ([]byte, error) {
+func (s *Store) wrapUnderRoot(p envelope.Purpose, storeID, rootID string, key redact.Value) ([]byte, error) {
 	for _, root := range s.roots {
 		if root.ID == rootID {
-			return envelope.Seal(root.Key, sessionKeyBinding(storeID, rootID), key.Reveal())
+			return envelope.Seal(root.Key, rootBinding(p, storeID, rootID), key.Reveal())
 		}
 	}
 	return nil, ErrWrongRootKey

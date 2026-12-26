@@ -1,10 +1,18 @@
 $ fob migrate -h
 exit 0
 --- stdout
-usage: fob migrate
+usage: fob migrate [flags]
 
 Apply every pending migration to the database. The migrations are built into
 this binary. It is safe to run from several servers at once and to repeat.
+
+With --server-role, also give a Postgres role what 'fob serve' needs and no more:
+it can add entries to the audit log and cannot change them. The role must exist
+and must not be the one that migrates. Repeat this after every upgrade.
+
+Flags:
+  --server-role ROLE
+      the Postgres role in the database URL of the servers
 
 Environment:
   FOB_DATABASE_URL

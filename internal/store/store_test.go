@@ -324,12 +324,19 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	if _, err := s.Reroot(ctx, newer.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Get(ctx, prod); err != nil {
+	entry := store.Operator("read")
+	entry.Claimed = "marker claimed 4821"
+	entry.Subject, entry.Role, entry.Secret = "", "x", "Marker-not-a-name-4821"
+	markers = append(markers, entry.Claimed, entry.Secret)
+	if err := s.Do(ctx, entry, func(s *store.Store) error { _, err := s.Get(ctx, prod); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SealAudit(ctx, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 
 	var dump strings.Builder
-	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "schema_migrations"} {
+	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "audit_entries", "audit_seals", "audit_state", "schema_migrations"} {
 		rows, err := pool.Query(ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			t.Fatal(err)
@@ -346,8 +353,8 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 		}
 	}
 	var tables int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 8 {
-		t.Errorf("%d tables (%v), but this test dumps 8: add the new one", tables, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 11 {
+		t.Errorf("%d tables (%v), but this test dumps 11: add the new one", tables, err)
 	}
 	sent := r.sent.String()
 	if !strings.Contains(sent, "quark") || !strings.Contains(dump.String(), "quark") {

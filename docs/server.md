@@ -22,10 +22,11 @@ tls:
   key: /run/fob/tls.key
 database:
   url_file: /run/fob/database-url  # one line; read again for each new connection
-  pool: 10                         # default; the most connections one server opens, at least 2
+  pool: 10                         # default; the most connections for requests, at least 2
 proxy_protocol: [10.0.0.0/8]       # default none; load balancers whose PROXY header is believed
 root_keys: [/run/fob/root.key]     # a second one only while changing it, see keys.md
 root_key_group_readable: false     # default; true for how Kubernetes mounts files with an fsGroup
+audit_retention_days: 365          # default; how long the audit log is kept
 roles:
   administrators: {people: [sam], accounts: true}
   developers:
@@ -39,6 +40,28 @@ roles:
 ```
 
 The database URL needs `sslmode=verify-full`. One on the same machine can have `sslmode=disable` instead.
+
+Each server opens one more connection than `pool`, for sealing [the audit log](audit.md).
+
+## The servers' database role
+
+Give the servers a Postgres role of their own, which cannot change what the audit log says. The role that migrates owns
+the tables, so it could.
+
+```sh
+createuser --pwprompt fob_server    # as someone who may create roles
+fob migrate --server-role fob_server
+```
+
+Put the URL with `fob_server` in `database.url_file`, and keep the owner's URL for `fob migrate` and `fob keys`. `fob
+doctor --config` prints a note while the servers can still change the log.
+
+## Upgrades
+
+1. `fob migrate`, with `--server-role` if the servers have one. Servers of the previous release keep running.
+2. `fob keys init --root-key-file /run/fob/root.key`. It makes the keys that the new release adds, and otherwise does
+   nothing. **A server from before the audit log needs this**: the new one does not start without the log's key.
+3. Restart the servers one at a time. What the old ones do until then is not in the audit log.
 
 ## Roles
 

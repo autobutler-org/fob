@@ -38,8 +38,10 @@ type Config struct {
 	RootKeys []string `yaml:"root_keys"`
 	// RootKeyGroupReadable accepts how Kubernetes mounts a secret for a pod
 	// with an fsGroup.
-	RootKeyGroupReadable bool              `yaml:"root_key_group_readable"`
-	Issuers              map[string]Issuer `yaml:"issuers"`
+	RootKeyGroupReadable bool `yaml:"root_key_group_readable"`
+	// AuditRetentionDays is how long entries of the audit log are kept.
+	AuditRetentionDays int               `yaml:"audit_retention_days"`
+	Issuers            map[string]Issuer `yaml:"issuers"`
 	// Projects are shorthand. Parse adds the roles they stand for to Roles.
 	Projects map[string]Project     `yaml:"projects"`
 	Roles    map[string]policy.Role `yaml:"roles"`
@@ -61,6 +63,9 @@ type Database struct {
 	Pool int32 `yaml:"pool"`
 }
 
+// maxRetentionDays is about a hundred years, for those who keep everything.
+const maxRetentionDays = 36500
+
 var unknownKey = regexp.MustCompile(`field (\S+) not found in type \S+`)
 
 // Load reads and validates the config file at path.
@@ -78,7 +83,7 @@ func Load(path string) (Config, error) {
 
 // Parse validates a config file's contents. The error lists every problem.
 func Parse(raw []byte) (Config, error) {
-	cfg := Config{Listen: ":8443", MetricsListen: "127.0.0.1:9090", Database: Database{Pool: 10}}
+	cfg := Config{Listen: ":8443", MetricsListen: "127.0.0.1:9090", Database: Database{Pool: 10}, AuditRetentionDays: 365}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
@@ -125,6 +130,9 @@ func (c Config) validate() error {
 	}
 	if c.Database.Pool < 2 {
 		errs = append(errs, errors.New("database.pool must be at least 2: logins use up to half of it, and the rest is for everything else"))
+	}
+	if c.AuditRetentionDays < 1 || c.AuditRetentionDays > maxRetentionDays {
+		errs = append(errs, fmt.Errorf("audit_retention_days must be from 1 to %d", maxRetentionDays))
 	}
 	if n := len(c.RootKeys); n < 1 || n > 2 {
 		errs = append(errs, errors.New("root_keys needs the store's root key file, and a second one only while changing it"))

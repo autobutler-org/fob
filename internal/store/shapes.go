@@ -59,7 +59,7 @@ func (s *Store) Shapes(ctx context.Context) (map[string]Shape, error) { return s
 
 // shapes reads the shape of one project, or of all when project is empty.
 func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, error) {
-	q := db.New(s.pool)
+	q := s.queries()
 	rows, err := q.ReadShapes(ctx, project)
 	if err != nil {
 		return nil, fmt.Errorf("read shapes: %w", err)
