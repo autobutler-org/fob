@@ -14,6 +14,7 @@ const workloads = `
 tls: {cert: /etc/fob/tls.crt, key: /etc/fob/tls.key}
 database: {url_file: /run/fob/database-url}
 root_keys: [/run/fob/root.key]
+development: true
 issuers:
   github:
     url: https://token.actions.githubusercontent.com
@@ -132,6 +133,7 @@ const hosts = `
 tls: {cert: /etc/fob/tls.crt, key: /etc/fob/tls.key}
 database: {url_file: /run/fob/database-url}
 root_keys: [/run/fob/root.key]
+development: true
 issuers:
   web1:
     host_key: Nn2TmeV0aqSRkS13JMF6xEZHvJCJ7pX2b6DaqQbCbRw=

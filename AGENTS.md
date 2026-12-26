@@ -29,6 +29,7 @@ internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and t
 internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
                     token's claims; workloadtest/ is an issuer for tests
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
+internal/backup/    recovery keys, the encrypted archive, uploading it to S3, and restoring it; testdata/ has a backup of each schema version
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
 internal/client/    the CLI's side of the API; no telemetry
 internal/db/        pgx pool, embedded numbered migrations (migrations/), sqlc output (generated); no rules, no plaintext
@@ -37,9 +38,9 @@ internal/store/     encrypted secret versions and metadata, compare-and-set, ses
                     previews, last reads, pruning, comparing values, and changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
-docs/               manifest.md (fob.yaml, the shape, status and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
+docs/               manifest.md (fob.yaml, the shape, status and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
-.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-dotenv, make check, govulncheck), pr-title.yml (title and
+.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, make check, govulncheck), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
 ```
 
@@ -71,10 +72,14 @@ same transaction. Nothing may leave the server or the CLI before they succeed. A
 `internal/db/grant.go`.
 
 Work in the background (`internal/server/environments.go`) runs on every server. Make each piece safe to try from all of
-them at once: claim it and finish it in one transaction, by the database's clock.
+them at once: claim it and finish it in one transaction, by the database's clock. Work that takes long or calls another
+service holds a lease in `jobs` instead, ends before the lease does, and must do no harm when it is done twice.
 
 Migrations are forward only. A server of the previous release may still be running when one is applied, so a migration
 must not break it: add first, remove in a later release.
+
+A new table goes into `backedUp` or `leftOut` in `internal/db/dump.go`. After adding a migration, run
+`make test/backup-fixture` and commit the file: later releases must be able to restore it.
 
 ## Secrets
 
@@ -112,6 +117,8 @@ the standard `testing` package only.
 
 `make test/dotenv` checks `.env` files with the programs and libraries that read them. Without it, only the readers that
 are installed run.
+
+`make test/restore` restores a backup in a container without a network.
 
 Database tests skip without Postgres. Run `make serve/postgres`, then `make test/db`. Test anything that touches shared
 rows with two stores on one database.

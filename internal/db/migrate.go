@@ -36,38 +36,61 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) (applied, version int, err
 	}
 	// Read committed, so what follows the lock sees what its last holder did.
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// The key includes the schema: two stores in one database do not wait
-		// for each other.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fob migrate ' || current_schema(), 0))`); err != nil {
-			return fmt.Errorf("lock: %w", err)
+		if err := lockMigrations(ctx, tx); err != nil {
+			return err
 		}
-		if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-			version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-			return fmt.Errorf("create schema_migrations: %w", err)
-		}
-		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
-			return fmt.Errorf("read version: %w", err)
-		}
-		for i := version; i < len(files); i++ {
-			sql, err := migrationFiles.ReadFile(files[i])
-			if err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, string(sql)); err != nil {
-				return fmt.Errorf("%s: %w", files[i], err)
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, i+1); err != nil {
-				return fmt.Errorf("record %s: %w", files[i], err)
-			}
-			applied++
-		}
-		version += applied
-		return nil
+		applied, version, err = migrateTo(ctx, tx, len(files))
+		return err
 	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("migrate: %w", err)
 	}
 	return applied, version, nil
+}
+
+// lockMigrations waits for whoever is migrating or restoring this schema.
+func lockMigrations(ctx context.Context, tx pgx.Tx) error {
+	// The key includes the schema: two stores in one database do not wait
+	// for each other.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('fob migrate ' || current_schema(), 0))`); err != nil {
+		return fmt.Errorf("lock: %w", err)
+	}
+	return nil
+}
+
+// migrateTo applies the pending migrations up to number target.
+func migrateTo(ctx context.Context, tx pgx.Tx, target int) (applied, version int, err error) {
+	files, err := migrations()
+	if err != nil {
+		return 0, 0, fmt.Errorf("read embedded migrations: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
+		return 0, 0, fmt.Errorf("create schema_migrations: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+		return 0, 0, fmt.Errorf("read version: %w", err)
+	}
+	if version < target {
+		// A backup in progress holds this, and finishes first.
+		if _, err := tx.Exec(ctx, `LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE`); err != nil {
+			return 0, 0, fmt.Errorf("wait for a backup: %w", err)
+		}
+	}
+	for i := version; i < target; i++ {
+		sql, err := migrationFiles.ReadFile(files[i])
+		if err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.Exec(ctx, string(sql)); err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", files[i], err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, i+1); err != nil {
+			return 0, 0, fmt.Errorf("record %s: %w", files[i], err)
+		}
+		applied++
+	}
+	return applied, version + applied, nil
 }
 
 // CheckSchema returns ErrSchemaOld when a migration in this binary has not

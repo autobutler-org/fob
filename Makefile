@@ -119,6 +119,40 @@ test/dotenv: ## Check that bash, Node, python-dotenv and Docker Compose read Fob
 	python3 -m pip install --quiet --disable-pip-version-check --upgrade --target '$(DOTENV_READERS)/python' python-dotenv==1.2.4
 	FOB_DOTENV_READERS='$(DOTENV_READERS)' $(GO) test -count=1 ./internal/dotenv
 
+# --network none leaves the container with its loopback only, so a restore that
+# needed anything but the file, a recovery key and the database would fail. The
+# container goes away by itself once it stops.
+.PHONY: test/restore
+test/restore: ## Back up and restore with each recovery key where there is no network but the database (needs Docker)
+	if ! docker info >/dev/null 2>&1; then
+		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make test/restore\` again."
+		exit 1
+	fi
+	mkdir -p ./build/restore
+	export CGO_ENABLED=0 GOOS=linux GOARCH="$$(docker version --format '{{.Server.Arch}}')"
+	$(GO) build -o ./build/restore/age filippo.io/age/cmd/age
+	$(GO) test -c -o ./build/restore/backup.test ./internal/backup
+	box="$$(docker run --detach --rm --network none --env POSTGRES_USER=fob --env POSTGRES_PASSWORD=fob "$${POSTGRES_IMAGE:-postgres:18}")"
+	trap 'docker stop "$$box" >/dev/null' EXIT
+	for try in {1..60}; do
+		if docker exec "$$box" pg_isready --quiet --host 127.0.0.1 --username fob; then break; fi
+		if [[ $$try == 60 ]]; then
+			echo "Postgres did not start in the container. Check \`docker logs $$box\`."
+			exit 1
+		fi
+		sleep 1
+	done
+	docker exec "$$box" mkdir -p /fob/internal/backup /fob/internal/db
+	docker cp --quiet ./build/restore/. "$$box:/fob"
+	docker cp --quiet ./internal/backup/testdata "$$box:/fob/internal/backup/testdata"
+	docker cp --quiet ./internal/db/migrations "$$box:/fob/internal/db/migrations"
+	docker exec --workdir /fob/internal/backup --env FOB_AGE=/fob/age \
+		--env FOB_DATABASE_URL='postgres://fob:fob@127.0.0.1:5432/fob?sslmode=disable' "$$box" /fob/backup.test -test.v
+
+.PHONY: test/backup-fixture
+test/backup-fixture: ## Write a backup of the current schema version for later releases to restore; run it after adding a migration
+	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' UPDATE_BACKUP_FIXTURE=1 $(GO) test -count=1 -run TestRestoreOfEarlierReleases ./internal/backup
+
 .PHONY: test/golden
 test/golden: ## Rewrite the CLI's golden files (cmd/fob/testdata) from the current output; review the diff
 	UPDATE_GOLDEN=1 $(GO) test -count=1 ./cmd/fob

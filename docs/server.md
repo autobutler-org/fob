@@ -27,6 +27,10 @@ proxy_protocol: [10.0.0.0/8]       # default none; load balancers whose PROXY he
 root_keys: [/run/fob/root.key]     # a second one only while changing it, see keys.md
 root_key_group_readable: false     # default; true for how Kubernetes mounts files with an fsGroup
 audit_retention_days: 365          # default; how long the audit log is kept
+recovery_recipients: [age1pq1..., age1pq1...]   # at least two, from `fob keys recovery`; see recovery.md
+backup:                            # default none; where the hourly backups go, see recovery.md
+  bucket: {endpoint: https://nyc3.digitaloceanspaces.com, name: example-fob-backup, secret: fob/backup/main}
+development: false                 # default; true allows a server with no recovery keys, for no real secrets
 roles:
   administrators: {people: [sam], accounts: true}
   developers:
@@ -58,6 +62,8 @@ doctor --config` prints a note while the servers can still change the log.
 
 ## Upgrades
 
+0. **From a release without backups:** make two [recovery keys](recovery.md#set-up) and add `recovery_recipients` to the
+   config, or `development: true`. Without either, this release does not start.
 1. `fob migrate`, with `--server-role` if the servers have one. Servers of the previous release keep running.
 2. `fob keys init --root-key-file /run/fob/root.key`. It makes the keys that the new release adds, and otherwise does
    nothing. **A server from before the audit log needs this**: the new one does not start without the log's key.
@@ -291,7 +297,7 @@ Every value read is recorded with who read it, at most once a minute for each se
 not returned.
 
 Every server looks once a minute for work that is due: deleting preview environments whose time is up, and the daily
-comparison of [protected values](manifest.md#the-same-value-in-two-environments). Postgres sees to it that one of them
+comparison of [protected values](manifest.md#the-same-value-in-two-environments), and the hourly [backup](recovery.md). Postgres sees to it that one of them
 does each piece, and if that one dies another does it.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30

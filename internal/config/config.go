@@ -6,17 +6,23 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
+	"filippo.io/age"
+	"github.com/autobutler-org/fob/internal/backup"
+	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
@@ -39,6 +45,13 @@ type Config struct {
 	// RootKeyGroupReadable accepts how Kubernetes mounts a secret for a pod
 	// with an fsGroup.
 	RootKeyGroupReadable bool `yaml:"root_key_group_readable"`
+	// RecoveryRecipients are the public halves of the recovery keys, which
+	// backups are encrypted to.
+	RecoveryRecipients []string `yaml:"recovery_recipients"`
+	Backup             Backup   `yaml:"backup"`
+	// Development marks a server that has no real secrets, and may do without
+	// recovery keys.
+	Development bool `yaml:"development"`
 	// AuditRetentionDays is how long entries of the audit log are kept.
 	AuditRetentionDays int               `yaml:"audit_retention_days"`
 	Issuers            map[string]Issuer `yaml:"issuers"`
@@ -61,6 +74,77 @@ type Database struct {
 	URLFile string `yaml:"url_file"`
 	// Pool is the most connections one server opens.
 	Pool int32 `yaml:"pool"`
+}
+
+// Backup says where the hourly backups go.
+type Backup struct {
+	// Bucket is nil when the server makes none.
+	Bucket *Bucket `yaml:"bucket"`
+}
+
+// Bucket is a bucket in S3-compatible storage.
+type Bucket struct {
+	Endpoint string `yaml:"endpoint"`
+	Name     string `yaml:"name"`
+	Region   string `yaml:"region"`
+	// Secret is the PROJECT/SECRET/ENV in this store that has the credentials.
+	Secret string `yaml:"secret"`
+}
+
+// defaultRegion is what storage that has no regions expects.
+const defaultRegion = "us-east-1"
+
+var (
+	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+	regionName = regexp.MustCompile(`^[a-z0-9-]{0,63}$`)
+)
+
+// Recipients returns what backups are encrypted to.
+func (c Config) Recipients() ([]age.Recipient, error) {
+	recipients, err := backup.ParseRecipients(c.RecoveryRecipients, c.Development)
+	return recipients, prefix("recovery_recipients", err)
+}
+
+// Destination returns the bucket that backups go to. It reports false when
+// there is none.
+func (b Backup) Destination() (backup.Bucket, bool) {
+	if b.Bucket == nil {
+		return backup.Bucket{}, false
+	}
+	secret, _ := parseAddress(b.Bucket.Secret)
+	return backup.Bucket{
+		Endpoint: strings.TrimSuffix(b.Bucket.Endpoint, "/"), Name: b.Bucket.Name,
+		Region: cmp.Or(b.Bucket.Region, defaultRegion), Secret: secret,
+	}, true
+}
+
+func parseAddress(text string) (store.Address, bool) {
+	parts := strings.Split(text, "/")
+	if len(parts) != 3 || slices.ContainsFunc(parts, func(p string) bool { return !store.ValidName(p) }) {
+		return store.Address{}, false
+	}
+	return store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}, true
+}
+
+func (b Bucket) validate() error {
+	var errs []error
+	u, err := url.Parse(b.Endpoint)
+	switch {
+	case err != nil || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "":
+		errs = append(errs, errors.New("endpoint must be the storage's address, such as https://nyc3.digitaloceanspaces.com, without the bucket"))
+	case u.Scheme != "https" && (u.Scheme != "http" || !db.Loopback(u.Hostname())):
+		errs = append(errs, errors.New("endpoint must start with https://"))
+	}
+	if !bucketName.MatchString(b.Name) {
+		errs = append(errs, errors.New("name must be the name of a bucket"))
+	}
+	if !regionName.MatchString(b.Region) {
+		errs = append(errs, errors.New("region must be the name of a region, such as us-east-1"))
+	}
+	if _, ok := parseAddress(b.Secret); !ok {
+		errs = append(errs, errors.New("secret must name the secret in Fob that has the bucket's credentials, as PROJECT/SECRET/ENV"))
+	}
+	return errors.Join(errs...)
 }
 
 // maxRetentionDays is about a hundred years, for those who keep everything.
@@ -139,6 +223,14 @@ func (c Config) validate() error {
 	}
 	for i, path := range c.RootKeys {
 		errs = append(errs, checkFile(fmt.Sprintf("root_keys[%d]", i), path))
+	}
+	recipients, err := c.Recipients()
+	errs = append(errs, err)
+	if c.Backup.Bucket != nil {
+		errs = append(errs, prefix("backup.bucket", c.Backup.Bucket.validate()))
+		if err == nil && len(recipients) == 0 {
+			errs = append(errs, errors.New("backup.bucket needs recovery_recipients: make keys with `fob keys recovery`"))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Issuers)) {
 		errs = append(errs, prefix("issuers: "+name, errors.Join(checkIssuerName(name), c.Issuers[name].validate())))

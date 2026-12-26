@@ -8,6 +8,7 @@ A small, self-hosted secret store, meant to replace HashiCorp Vault. One binary,
 - Scheduled rotation, and alerts for secrets that are about to expire
 - Arbitrary metadata on every secret
 - An audit log of every access, which shows when someone has edited it
+- Hourly backups, encrypted to recovery keys that you keep offline
 - A stateless server: run as many replicas as you need, with Postgres holding all the state
 
 **Fob is under construction. Do not keep real secrets in it.** The
@@ -43,11 +44,9 @@ A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob l
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys,
-[docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
+[docs/recovery.md](docs/recovery.md) how to back it up and restore it, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
 
 ## What the post-quantum claim covers
-
-Encrypted backups are designed and do not run yet.
 
 **Covered.** Fob requires hybrid post-quantum key exchange for client connections, uses AES-256 at rest, and encrypts
 backups to hybrid post-quantum recovery keys.

@@ -107,7 +107,7 @@ func TestWorkloadLogin(t *testing.T) {
 
 func TestDoctorRoles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	content := "tls: {cert: /x, key: /x}\ndatabase: {url_file: /x}\nroot_keys: [/x]\n" + workloadConfig("/x", "/x") + `
+	content := "tls: {cert: /x, key: /x}\ndatabase: {url_file: /x}\nroot_keys: [/x]\ndevelopment: true\n" + workloadConfig("/x", "/x") + `
 roles:
   developers: {people: [dana], allow: [{project: "*", env: [dev], can: write}]}
 `

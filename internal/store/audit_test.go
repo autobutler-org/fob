@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -423,6 +424,17 @@ func TestServerRoleCannotChangeEntries(t *testing.T) {
 	}
 	if ran, _, err := s.CompareDaily(ctx); !ran || err != nil {
 		t.Errorf("CompareDaily = %v, %v", ran, err)
+	}
+	if claimed, err := s.ClaimBackup(ctx); !claimed || err != nil {
+		t.Errorf("ClaimBackup = %v, %v", claimed, err)
+	}
+	if err := s.Snapshot(ctx, func(snapshot store.Snapshot) error {
+		return db.CopyOut(ctx, snapshot.Tx, func(string) (io.Writer, error) { return io.Discard, nil })
+	}); err != nil {
+		t.Errorf("Snapshot: %v", err)
+	}
+	if err := errors.Join(s.RecordBackup(ctx, time.Now()), s.PostponeBackup(ctx)); err != nil {
+		t.Error(err)
 	}
 	setUp(t, s, "dana", "hash")
 	attempt, err := s.BeginAttempt(ctx, "dana", "192.0.2.1")

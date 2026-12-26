@@ -71,8 +71,32 @@ func LoadRootKey(path string, groupReadable bool) (RootKey, error) {
 
 // CreateRootKey writes a new random root key to path, which must not exist,
 // and syncs it to disk before it returns.
-func CreateRootKey(path string) (RootKey, error) {
-	key := NewKey()
+func CreateRootKey(path string) (RootKey, error) { return writeRootKey(path, NewKey()) }
+
+// ParseRootKey returns the root key with the given bytes.
+func ParseRootKey(key redact.Value) (RootKey, error) {
+	if n := len(key.Reveal()); n != KeySize {
+		return RootKey{}, fmt.Errorf("the root key is %d bytes, not %d", n, KeySize)
+	}
+	return newRootKey(key), nil
+}
+
+// KeepRootKey writes root to path, as CreateRootKey does, and reports whether
+// it did. A file that has this key already is left alone.
+func KeepRootKey(path string, root RootKey) (created bool, err error) {
+	switch there, err := LoadRootKey(path, true); {
+	case errors.Is(err, os.ErrNotExist):
+		_, err = writeRootKey(path, root.Key)
+		return err == nil, err
+	case err != nil:
+		return false, err
+	case there.ID != root.ID:
+		return false, fmt.Errorf("%s holds another root key: point --root-key-file at a file that does not exist yet", path)
+	}
+	return false, nil
+}
+
+func writeRootKey(path string, key redact.Value) (RootKey, error) {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return RootKey{}, fmt.Errorf("create root key file: %w", err)

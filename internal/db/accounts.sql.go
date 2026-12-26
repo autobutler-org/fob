@@ -205,7 +205,7 @@ func (q *Queries) LockLimit(ctx context.Context, arg LockLimitParams) (LockLimit
 }
 
 const readAccount = `-- name: ReadAccount :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, accounts.username, accounts.password, accounts.revision, accounts.disabled, accounts.setup_mac, accounts.setup_expires_at, accounts.created_at FROM store, accounts WHERE username = $1
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, accounts.username, accounts.password, accounts.revision, accounts.disabled, accounts.setup_mac, accounts.setup_expires_at, accounts.created_at FROM store, accounts WHERE username = $1
 `
 
 type ReadAccountRow struct {
@@ -225,6 +225,7 @@ func (q *Queries) ReadAccount(ctx context.Context, username string) (ReadAccount
 		&i.Store.CreatedAt,
 		&i.Store.WrappedSessionKey,
 		&i.Store.WrappedAuditKey,
+		&i.Store.RotationPaused,
 		&i.Account.Username,
 		&i.Account.Password,
 		&i.Account.Revision,

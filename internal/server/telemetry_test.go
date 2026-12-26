@@ -375,6 +375,7 @@ func TestCanaries(t *testing.T) {
 		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}, policy.Rule{Project: "*", Env: []string{"previews"}, Can: policy.Write}), Accounts: true,
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
+	stored := site.withBackups(t, "canary-bucket", "canary-access-key", "canary-secret-key")
 	s := site.start(t)
 
 	issue := func(role string) string {
@@ -407,6 +408,20 @@ func TestCanaries(t *testing.T) {
 		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
+		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
+	}
+	// A backup that works, and one that fails on another server.
+	eventually(t, "the backup and its metric", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return strings.Contains(s.log.String(), "uploaded a backup") && c.metrics["fob.backup.last_success"] != nil
+	})
+	stored.refuse.Store(true)
+	site.makeBackupDue(t)
+	failing := site.start(t)
+	eventually(t, "a backup to fail", func() bool { return strings.Contains(failing.log.String(), `"error_type":"storage"`) })
+	if err := failing.stop(); err != nil {
+		t.Fatal(err)
 	}
 
 	// route patterns, the way the mux matches them, seen so far
@@ -581,11 +596,16 @@ func TestCanaries(t *testing.T) {
 	if !c.saw("fob.provider.request.duration", "fob.provider", "github") {
 		t.Error("fob.provider.request.duration has no fetch of the issuer's keys")
 	}
+	for _, outcome := range []string{"ok", "fault"} {
+		if !c.saw("fob.provider.request.duration", "fob.provider", "s3") || !c.saw("fob.provider.request.duration", "fob.outcome", outcome) {
+			t.Errorf("fob.provider.request.duration has no upload that was %s", outcome)
+		}
+	}
 	if c.metrics["fob.audit.write.failures"] == nil {
 		t.Error("fob.audit.write.failures was not counted")
 	}
 	log, audit := s.log.split()
-	places := map[string]string{"the JSON log": log, "an error answer": failures.String()}
+	places := map[string]string{"the JSON log": log, "an error answer": failures.String(), "the JSON log of a failed backup": failing.log.String()}
 	for path, raw := range c.raw {
 		places["the export to "+path] = string(raw)
 	}

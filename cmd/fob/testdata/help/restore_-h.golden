@@ -1,0 +1,26 @@
+$ fob restore -h
+exit 0
+--- stdout
+usage: fob restore [flags] <file>
+
+Load a backup file into an empty database, write out its root key, and bring the
+schema up to this release. It needs the file, one recovery key and the database,
+and no server and no other network access. Do not run 'fob migrate' first. If it
+fails, the database is still empty.
+
+Everyone has to log in again afterwards, and rotation is paused until
+'fob rotate --resume'. docs/recovery.md is the whole guide.
+
+Flags:
+  --identity FILE
+      the file with a recovery key, as 'fob keys recovery' printed it
+      (required)
+  --root-key-file FILE
+      the new file to write the store's root key to (required)
+
+Environment:
+  FOB_DATABASE_URL
+      The postgres:// URL of the store's database. It is not a flag because it
+      can hold a password. It must have sslmode=verify-full, or sslmode=disable
+      for a database on this machine.
+--- stderr

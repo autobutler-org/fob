@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+	"github.com/autobutler-org/fob/internal/backup"
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
@@ -13,6 +15,7 @@ const valid = `
 tls: {cert: /etc/fob/tls.crt, key: /etc/fob/tls.key}
 database: {url_file: /run/fob/database-url}
 root_keys: [/run/fob/root.key]
+development: true
 roles:
   developers:
     allow:
@@ -20,6 +23,45 @@ roles:
       - {project: quark, env: [prod], secrets: [dsn], can: check}
       - {project: "*", shape: add}
 `
+
+const bucket = "backup: {bucket: {endpoint: https://s3.example.com, name: backups, secret: fob/backup/main}}\n"
+
+func TestRecoveryKeysAreRequired(t *testing.T) {
+	real := strings.Replace(valid, "development: true\n", "", 1)
+	if _, err := config.Parse([]byte(real)); err == nil || !strings.Contains(err.Error(), "at least 2") {
+		t.Errorf("no recovery keys = %v", err)
+	}
+	var keys []string
+	for range 2 {
+		public, _, err := backup.NewRecoveryKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, public)
+	}
+	old, err := age.GenerateX25519Identity() //nolint:staticcheck // a classical key is what is tested
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, list := range map[string][]string{"at least 2": keys[:1], "classical": {keys[0], old.Recipient().String()}, "": keys} {
+		cfg, err := config.Parse([]byte(real + bucket + "recovery_recipients: [" + strings.Join(list, ", ") + "]\n"))
+		if want != "" {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("err = %v, want it to say %q", err, want)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if to, ok := cfg.Backup.Destination(); !ok || to.Region != "us-east-1" || to.Secret.String() != "fob/backup/main" {
+			t.Errorf("Destination = %+v, %v", to, ok)
+		}
+	}
+	if _, ok := (config.Backup{}).Destination(); ok {
+		t.Error("a config with no bucket has a destination")
+	}
+}
 
 func TestParse(t *testing.T) {
 	cfg, err := config.Parse([]byte(valid))
@@ -50,6 +92,13 @@ func TestParse(t *testing.T) {
 		{"duplicate key", "root_keys:", "root_keys: [/a]\nroot_keys:", "already defined"},
 		{"no retention", "tls:", "audit_retention_days: 0\ntls:", "audit_retention_days must be from 1"},
 		{"retention that overflows", "tls:", "audit_retention_days: 999999\ntls:", "audit_retention_days must be from 1"},
+		{"backups without a recovery key", "tls:", bucket + "tls:", "backup.bucket needs recovery_recipients"},
+		{"bucket over HTTP", "tls:", strings.Replace(bucket, "https:", "http:", 1) + "tls:", "must start with https"},
+		{"bucket in the endpoint", "tls:", strings.Replace(bucket, "example.com", "example.com/backups", 1) + "tls:", "without the bucket"},
+		{"bad bucket", "tls:", strings.Replace(bucket, "name: b", "name: ../b", 1) + "tls:", "name of a bucket"},
+		{"bad region", "tls:", strings.Replace(bucket, "name:", "region: A/b, name:", 1) + "tls:", "name of a region"},
+		{"bad secret", "tls:", strings.Replace(bucket, "fob/backup/main", "fob/backup", 1) + "tls:", "PROJECT/SECRET/ENV"},
+		{"bad recovery key", "tls:", "recovery_recipients: [age1pq1]\ntls:", "recovery_recipients: number 1 is not"},
 		{"second document", "roles:", "---\nroles:", "more than one YAML document"},
 	}
 	for _, tt := range tests {

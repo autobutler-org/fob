@@ -60,6 +60,7 @@ metrics_listen: 127.0.0.1:0
 tls: {cert: ` + cert + `, key: ` + key + `}
 database: {url_file: ` + urlFile + `}
 root_keys: [` + root + `]
+development: true
 roles:
   administrators: {people: [sam], accounts: true}
   developers:

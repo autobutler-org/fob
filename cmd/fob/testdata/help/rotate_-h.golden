@@ -1,0 +1,17 @@
+$ fob rotate -h
+exit 0
+--- stdout
+usage: fob rotate [flags]
+
+A restored store does not rotate credentials, so that it cannot replace those that
+the original store still uses. With --resume, end that pause, once no server
+runs on the original any more. It uses the database and the root key directly.
+
+This release does not rotate anything by itself yet.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+  --resume
+      let the servers rotate again (required)
+--- stderr
