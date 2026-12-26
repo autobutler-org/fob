@@ -26,7 +26,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":8443" || cfg.MetricsListen != "127.0.0.1:9090" || cfg.Database.Pool != 10 {
+	if cfg.Listen != ":8443" || cfg.MetricsListen != "127.0.0.1:9090" || cfg.Database.Pool != 10 || cfg.AuditRetentionDays != 365 {
 		t.Errorf("defaults = %+v", cfg)
 	}
 	if !cfg.Roles["developers"].Can(policy.Write, store.Address{Project: "x", Secret: "y", Environment: "dev"}) {
@@ -48,6 +48,8 @@ func TestParse(t *testing.T) {
 		{"no root key", "[/run/fob/root.key]", "[]", "root_keys needs"},
 		{"three root keys", "[/run/fob/root.key]", "[/a, /b, /c]", "root_keys needs"},
 		{"duplicate key", "root_keys:", "root_keys: [/a]\nroot_keys:", "already defined"},
+		{"no retention", "tls:", "audit_retention_days: 0\ntls:", "audit_retention_days must be from 1"},
+		{"retention that overflows", "tls:", "audit_retention_days: 999999\ntls:", "audit_retention_days must be from 1"},
 		{"second document", "roles:", "---\nroles:", "more than one YAML document"},
 	}
 	for _, tt := range tests {

@@ -86,7 +86,7 @@ func (s *Store) Authenticate(ctx context.Context, token redact.Value) (Session, 
 	if !ValidName(id) {
 		return Session{}, ErrNoSession
 	}
-	row, err := db.New(s.pool).ReadSession(ctx, id)
+	row, err := s.queries().ReadSession(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, ErrNoSession
 	}
@@ -107,7 +107,7 @@ func (s *Store) Authenticate(ctx context.Context, token redact.Value) (Session, 
 
 // EndSession revokes one session.
 func (s *Store) EndSession(ctx context.Context, id string) error {
-	n, err := db.New(s.pool).DeleteSession(ctx, id)
+	n, err := s.queries().DeleteSession(ctx, id)
 	if err != nil {
 		return fmt.Errorf("end session: %w", err)
 	}

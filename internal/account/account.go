@@ -50,8 +50,9 @@ func (s *Service) enter(ctx context.Context) (leave func(), err error) {
 
 // Login checks a password and starts a session. Whatever is wrong with the
 // username or the password, the error is store.ErrLogin and one hash was
-// computed. remote is the client's address and port.
-func (s *Service) Login(ctx context.Context, username string, pw redact.Value, remote string) (redact.Value, store.Session, error) {
+// computed. remote is the client's address and port. entry is written to the
+// audit log with the session; that of a failure is left to the caller.
+func (s *Service) Login(ctx context.Context, entry *store.Entry, username string, pw redact.Value, remote string) (redact.Value, store.Session, error) {
 	leave, err := s.enter(ctx)
 	if err != nil {
 		return redact.Value{}, store.Session{}, err
@@ -61,11 +62,13 @@ func (s *Service) Login(ctx context.Context, username string, pw redact.Value, r
 	if err != nil {
 		return redact.Value{}, store.Session{}, err
 	}
-	return s.store.Login(ctx, username, credential, rehashed)
+	return s.store.Start(ctx, entry, func(st *store.Store) (redact.Value, store.Session, error) {
+		return st.Login(ctx, username, credential, rehashed)
+	})
 }
 
 // Setup sets username's password with a one-time code, and starts a session.
-func (s *Service) Setup(ctx context.Context, username string, code, pw redact.Value, remote string) (token redact.Value, session store.Session, err error) {
+func (s *Service) Setup(ctx context.Context, entry *store.Entry, username string, code, pw redact.Value, remote string) (token redact.Value, session store.Session, err error) {
 	if err := password.Check(username, pw); err != nil {
 		return token, session, err
 	}
@@ -89,12 +92,14 @@ func (s *Service) Setup(ctx context.Context, username string, code, pw redact.Va
 	if err := s.store.Succeeded(ctx, attempt); err != nil {
 		return token, session, err
 	}
-	return s.store.Setup(ctx, username, code, hash)
+	return s.store.Start(ctx, entry, func(st *store.Store) (redact.Value, store.Session, error) {
+		return st.Setup(ctx, username, code, hash)
+	})
 }
 
 // ChangePassword replaces the password of the person who holds session, and
 // ends their other sessions.
-func (s *Service) ChangePassword(ctx context.Context, session store.Session, current, next redact.Value, remote string) error {
+func (s *Service) ChangePassword(ctx context.Context, entry *store.Entry, session store.Session, current, next redact.Value, remote string) error {
 	if err := password.Check(session.Identity, next); err != nil {
 		return err
 	}
@@ -111,7 +116,9 @@ func (s *Service) ChangePassword(ctx context.Context, session store.Session, cur
 	if err != nil {
 		return err
 	}
-	return s.store.ChangePassword(ctx, session.Identity, credential, hash, session.ID)
+	return s.store.Do(ctx, entry, func(st *store.Store) error {
+		return st.ChangePassword(ctx, session.Identity, credential, hash, session.ID)
+	})
 }
 
 func (s *Service) check(ctx context.Context, username string, pw redact.Value, remote string) (c store.Credential, rehashed redact.Value, err error) {

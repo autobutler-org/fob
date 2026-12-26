@@ -50,6 +50,7 @@ type Telemetry struct {
 	propagator  propagation.TextMapPropagator
 	instruments *instruments
 	logger      *slog.Logger
+	local       *slog.Logger
 	scrape      http.Handler
 	shutdown    []func(context.Context) error
 }
@@ -68,7 +69,7 @@ func New(ctx context.Context, version string, w io.Writer) (*Telemetry, error) {
 	}))
 	registry := prometheus.NewRegistry()
 	t := &Telemetry{
-		propagator: propagation.TraceContext{}, logger: slog.New(local),
+		propagator: propagation.TraceContext{}, logger: slog.New(local), local: slog.New(local),
 		scrape: promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
 	}
 	fail := func(what string, err error) (*Telemetry, error) {
@@ -123,6 +124,13 @@ func New(ctx context.Context, version string, w io.Writer) (*Telemetry, error) {
 // Logger writes JSON lines with the trace and span IDs of the context they
 // are logged with, and exports them when log export is on.
 func (t *Telemetry) Logger() *slog.Logger { return t.logger }
+
+// Unexported writes JSON lines to the same place as Logger and never exports
+// them. It is for the copy of the audit log, which names what no other line may.
+func (t *Telemetry) Unexported() *slog.Logger { return t.local }
+
+// TraceID returns the ID of the trace that ctx is part of.
+func TraceID(ctx context.Context) string { return trace.SpanContextFromContext(ctx).TraceID().String() }
 
 // Metrics serves the metrics in the Prometheus format, with no login.
 func (t *Telemetry) Metrics() http.Handler { return t.scrape }

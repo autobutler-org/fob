@@ -1,0 +1,23 @@
+$ fob audit -h
+exit 0
+--- stdout
+usage: fob audit [flags]
+
+Show the newest entries of the audit log, newest first: who read, wrote, checked
+or was refused what. It uses the database and the root key directly, and leaves
+an entry of its own.
+
+With --verify, check that no entry was changed and that none was removed since it
+was sealed, which happens about every 10 seconds. It exits 1 and names the first
+problem if there is one. docs/audit.md says what this can and cannot detect.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+  --json
+      print JSON
+  --limit N
+      show the newest n entries (default 100)
+  --verify
+      check the whole log and show nothing of it
+--- stderr

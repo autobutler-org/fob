@@ -13,6 +13,7 @@ import (
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/server"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
@@ -103,10 +104,17 @@ The administrator then runs 'fob login --setup'.`,
 					if !role.Accounts {
 						return fmt.Errorf("no role lets %s manage accounts: add them to the people of a role with accounts: true in the server config, and restart the servers", strconv.Quote(args[0]))
 					}
-					code, expires, err := st.AddAccount(ctx, args[0])
-					if errors.Is(err, store.ErrTaken) {
-						code, expires, err = st.ResetAccount(ctx, args[0])
-					}
+					var code redact.Value
+					var expires time.Time
+					entry := store.Operator("user.bootstrap")
+					entry.Target = args[0]
+					err := st.Do(ctx, entry, func(st *store.Store) (err error) {
+						code, expires, err = st.AddAccount(ctx, args[0])
+						if errors.Is(err, store.ErrTaken) {
+							code, expires, err = st.ResetAccount(ctx, args[0])
+						}
+						return err
+					})
 					if errors.Is(err, store.ErrDisabled) {
 						return errors.New("this account is disabled for good: use another username")
 					}
@@ -145,7 +153,11 @@ Use the token by setting FOB_TOKEN to it.`,
 					if _, ok := cfg.Roles[*role]; !ok {
 						return fmt.Errorf("the server config has no role %q: use one listed under roles", *role)
 					}
-					token, session, err := st.NewSession(ctx, "admin", "admin", *role, *ttl)
+					entry := store.Operator("session.issue")
+					entry.Role = *role
+					token, session, err := st.Start(ctx, entry, func(st *store.Store) (redact.Value, store.Session, error) {
+						return st.NewSession(ctx, store.MethodAdmin, "admin", *role, *ttl)
+					})
 					if err != nil {
 						return err
 					}

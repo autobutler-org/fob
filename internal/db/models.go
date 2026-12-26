@@ -20,6 +20,45 @@ type Account struct {
 	CreatedAt      time.Time
 }
 
+type AuditEntry struct {
+	ID          int64
+	At          time.Time
+	Action      string
+	Result      string
+	Reason      string
+	Method      string
+	Subject     string
+	Role        string
+	Session     string
+	Address     string
+	Project     string
+	Secret      string
+	Environment string
+	Version     int64
+	Target      string
+	Trace       string
+	Mac         []byte
+	Seal        pgtype.Int8
+}
+
+type AuditSeal struct {
+	Number  int64
+	At      time.Time
+	Entries []int64
+	Mac     []byte
+}
+
+type AuditState struct {
+	Singleton  bool
+	Sealed     int64
+	SealedAt   time.Time
+	SealedMac  []byte
+	Expired    int64
+	ExpiredAt  time.Time
+	ExpiredMac []byte
+	Mac        []byte
+}
+
 type LoginLimit struct {
 	Key      []byte
 	Account  []byte
@@ -76,4 +115,5 @@ type Store struct {
 	RootID            string
 	CreatedAt         time.Time
 	WrappedSessionKey []byte
+	WrappedAuditKey   []byte
 }

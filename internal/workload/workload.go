@@ -122,31 +122,38 @@ func (i *issuer) host() string {
 }
 
 // Login checks that token was signed by issuer and can take role, and starts a
-// session. remote is the client's address and port.
-func (s *Service) Login(ctx context.Context, issuer, role string, token redact.Value, remote string) (redact.Value, store.Session, error) {
+// session. remote is the client's address and port. entry is written to the audit
+// log with the session. After a failure it says who the token is genuinely about,
+// if anyone, and writing it is left to the caller.
+func (s *Service) Login(ctx context.Context, entry *store.Entry, issuer, role string, token redact.Value, remote string) (redact.Value, store.Session, error) {
 	from := store.WorkloadSource{Address: account.Network(remote)}
 	i := s.issuers[issuer]
 	if i != nil {
 		from.Issuer = issuer
 		if s.roles[role].Issuer == issuer {
 			from.Role = role
+			entry.Role = role
 		}
 	}
 	if err := s.store.CheckWorkloadLimit(ctx, from); err != nil {
 		return redact.Value{}, store.Session{}, err
 	}
 	identity, err := s.check(ctx, i, issuer, role, token)
+	entry.Subject = identity
 	if errors.Is(err, ErrUnavailable) {
 		return redact.Value{}, store.Session{}, err
 	}
 	if err != nil {
 		return redact.Value{}, store.Session{}, errors.Join(err, s.store.CountWorkloadFailure(ctx, from))
 	}
-	return s.store.NewSession(ctx, i.Method(), identity, role, sessionTTL)
+	return s.store.Start(ctx, entry, func(st *store.Store) (redact.Value, store.Session, error) {
+		return st.NewSession(ctx, i.Method(), identity, role, sessionTTL)
+	})
 }
 
-// check returns who the token is about. The role is looked at last, so only
-// those who have a good token can find out which roles there are.
+// check returns who the token is about, also when it is good and only the role is
+// not for it. The role is looked at last, so only those who have a good token
+// can find out which roles there are.
 func (s *Service) check(ctx context.Context, i *issuer, issuer, role string, token redact.Value) (string, error) {
 	if i == nil {
 		return "", ErrClaims
@@ -155,17 +162,18 @@ func (s *Service) check(ctx context.Context, i *issuer, issuer, role string, tok
 	if err != nil {
 		return "", err
 	}
-	if !s.roles[role].Matches(issuer, claims) {
-		return "", ErrClaims
-	}
-	if i.HostKey != "" {
-		return i.host(), nil
-	}
 	text := func(name string) string { v, _ := claims[name].(string); return v }
-	if i.Kubernetes != "" {
-		return text("sub"), nil
+	identity := text("repository") + " run " + text("run_id")
+	switch {
+	case i.HostKey != "":
+		identity = i.host()
+	case i.Kubernetes != "":
+		identity = text("sub")
 	}
-	return text("repository") + " run " + text("run_id"), nil
+	if !s.roles[role].Matches(issuer, claims) {
+		return identity, ErrClaims
+	}
+	return identity, nil
 }
 
 // verify checks everything about a token but what its claims are good for, and

@@ -93,9 +93,11 @@ func answerFor(ctx context.Context, err error) answer {
 	}
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
-		return answer{499, rejected, "", "canceled", 0} // the client left; nobody reads this
+		return answer{499, rejected, "canceled", "canceled", 0} // the client left; nobody reads this
 	case store.Unavailable(err):
 		return answer{http.StatusServiceUnavailable, fault, "database_unavailable", "the server cannot reach its database: try again", time.Second}
+	case errors.Is(err, store.ErrAudit):
+		return answer{http.StatusInternalServerError, fault, "audit", "the server cannot write its audit log, so it did nothing: tell whoever runs it", 0}
 	}
 	return answer{http.StatusInternalServerError, fault, "internal", "internal error: tell whoever runs the server", 0}
 }

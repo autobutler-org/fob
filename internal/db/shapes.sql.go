@@ -133,7 +133,7 @@ func (q *Queries) LockShapeForWrite(ctx context.Context, project string) (LockSh
 }
 
 const readShapes = `-- name: ReadShapes :many
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, s.project, s.revision, s.shape, s.updated_at FROM store, shapes s
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, s.project, s.revision, s.shape, s.updated_at FROM store, shapes s
 WHERE $1::text = '' OR s.project = $1::text
 `
 
@@ -160,6 +160,7 @@ func (q *Queries) ReadShapes(ctx context.Context, project string) ([]ReadShapesR
 			&i.Store.RootID,
 			&i.Store.CreatedAt,
 			&i.Store.WrappedSessionKey,
+			&i.Store.WrappedAuditKey,
 			&i.Shape.Project,
 			&i.Shape.Revision,
 			&i.Shape.Shape,

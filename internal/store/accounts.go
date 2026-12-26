@@ -139,7 +139,7 @@ func (s *Store) UnlockAccount(ctx context.Context, username string) error {
 
 // Accounts lists every account.
 func (s *Store) Accounts(ctx context.Context) ([]Account, error) {
-	rows, err := db.New(s.pool).ListAccounts(ctx)
+	rows, err := s.queries().ListAccounts(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list accounts: %w", err)
 	}
@@ -163,7 +163,7 @@ func (s *Store) Credential(ctx context.Context, username string) (Credential, er
 	if !ValidName(username) {
 		username = "" // the same work, with text Postgres accepts
 	}
-	row, err := db.New(s.pool).ReadAccount(ctx, username)
+	row, err := s.queries().ReadAccount(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.Account.Disabled || row.Account.Password == nil) {
 		return Credential{}, nil
 	}
@@ -261,7 +261,7 @@ func (s *Store) Setup(ctx context.Context, username string, code, hash redact.Va
 
 // EndSessionsOf ends every session of a person and returns how many.
 func (s *Store) EndSessionsOf(ctx context.Context, username string) (int64, error) {
-	n, err := db.New(s.pool).DeleteSessionsOf(ctx, db.DeleteSessionsOfParams{Method: MethodPassword, Identity: username})
+	n, err := s.queries().DeleteSessionsOf(ctx, db.DeleteSessionsOfParams{Method: MethodPassword, Identity: username})
 	if err != nil {
 		return 0, fmt.Errorf("end sessions: %w", err)
 	}
@@ -271,7 +271,7 @@ func (s *Store) EndSessionsOf(ctx context.Context, username string) (int64, erro
 // Sessions lists the sessions that have not ended. The list is only as true as
 // the database: unlike Authenticate, it does not check that rows are genuine.
 func (s *Store) Sessions(ctx context.Context) ([]Session, error) {
-	rows, err := db.New(s.pool).ListSessions(ctx)
+	rows, err := s.queries().ListSessions(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
@@ -323,7 +323,7 @@ func notFoundIsLogin(err error) error {
 
 // inAccounts is inWrite with the hashes that need the session key.
 func (s *Store) inAccounts(ctx context.Context, f func(*db.Queries, kek, hashes) error) error {
-	return inTx(ctx, s.pool, func(q *db.Queries) error {
+	return s.inTx(ctx, func(q *db.Queries) error {
 		row, err := q.LockStoreForWrite(ctx)
 		if err != nil {
 			return storeError(err)
@@ -397,7 +397,7 @@ type Attempt struct {
 // all count. username can be any text.
 func (s *Store) BeginAttempt(ctx context.Context, username, address string) (Attempt, error) {
 	fail := func(err error) (Attempt, error) { return Attempt{}, fmt.Errorf("count the login: %w", err) }
-	q := db.New(s.pool)
+	q := s.queries()
 	if err := q.DeleteOldLimits(ctx); err != nil {
 		return fail(err)
 	}
@@ -418,7 +418,7 @@ func (s *Store) BeginAttempt(ctx context.Context, username, address string) (Att
 	}
 	// Everyone locks in the same order, so two logins cannot deadlock.
 	slices.SortFunc(limits, func(a, b limit) int { return bytes.Compare(a.key, b.key) })
-	err = inTx(ctx, s.pool, func(q *db.Queries) error {
+	err = s.inTx(ctx, func(q *db.Queries) error {
 		var wait time.Duration
 		updates := make([]db.SetLimitParams, len(limits))
 		for i, l := range limits {
@@ -474,7 +474,7 @@ func (s *Store) Succeeded(ctx context.Context, a Attempt) error { return s.settl
 func (s *Store) NotChecked(ctx context.Context, a Attempt) error { return s.settle(ctx, a, false) }
 
 func (s *Store) settle(ctx context.Context, a Attempt, forget bool) error {
-	err := inTx(ctx, s.pool, func(q *db.Queries) error {
+	err := s.inTx(ctx, func(q *db.Queries) error {
 		for _, l := range a.limits {
 			settle := q.RefundLimit
 			if forget && l.max == 0 {

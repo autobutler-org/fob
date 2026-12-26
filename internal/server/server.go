@@ -55,6 +55,9 @@ type Server struct {
 	telemetry *telemetry.Telemetry
 	stopping  atomic.Bool
 	health    health
+	// failures has room for the entries of failed requests that may be written at
+	// a time, so that a flood of them leaves connections for the others.
+	failures chan struct{}
 }
 
 // Run serves the API and the metrics as cfg says until ctx ends, then lets
@@ -94,6 +97,7 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if err != nil {
 		return err
 	}
+	st = st.CopyTo(func(e store.Entry) { tel.Unexported().Info("audit", "audit", e) })
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
@@ -104,11 +108,17 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	s := &Server{
 		store: st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
+		failures: make(chan struct{}, max(1, cfg.Database.Pool/4)),
 	}
 
-	if err := tel.WatchSecrets(s.countSecrets); err != nil {
+	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge)); err != nil {
 		return err
 	}
+	stopSealing, err := s.sealAudit(ctx, cfg, roots)
+	if err != nil {
+		return err
+	}
+	defer stopSealing()
 
 	var listen net.ListenConfig
 	api, err := listen.Listen(ctx, "tcp", cfg.Listen)

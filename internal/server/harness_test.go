@@ -229,6 +229,20 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// split returns the lines that are not entries of the audit log, and those that
+// are.
+func (b *syncBuffer) split() (log, audit string) {
+	var parts [2]strings.Builder
+	for line := range strings.Lines(b.String()) {
+		if strings.Contains(line, `"msg":"audit"`) {
+			parts[1].WriteString(line)
+		} else {
+			parts[0].WriteString(line)
+		}
+	}
+	return parts[0].String(), parts[1].String()
+}
+
 // gate is a TCP proxy in front of Postgres that a test can cut.
 type gate struct {
 	mu     sync.Mutex

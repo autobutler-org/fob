@@ -522,6 +522,7 @@ func TestCanaries(t *testing.T) {
 		`ALTER TABLE secrets RENAME TO gone`,
 		`ALTER TABLE accounts RENAME TO gone_accounts`,
 		`ALTER TABLE sessions RENAME TO gone_too`,
+		`ALTER TABLE audit_entries RENAME TO gone_audit`,
 	} {
 		if _, err := site.pool.Exec(t.Context(), sql); err != nil {
 			t.Fatal(err)
@@ -557,7 +558,11 @@ func TestCanaries(t *testing.T) {
 	if !c.saw("fob.provider.request.duration", "fob.provider", "github") {
 		t.Error("fob.provider.request.duration has no fetch of the issuer's keys")
 	}
-	places := map[string]string{"the JSON log": s.log.String(), "an error answer": failures.String()}
+	if c.metrics["fob.audit.write.failures"] == nil {
+		t.Error("fob.audit.write.failures was not counted")
+	}
+	log, audit := s.log.split()
+	places := map[string]string{"the JSON log": log, "an error answer": failures.String()}
 	for path, raw := range c.raw {
 		places["the export to "+path] = string(raw)
 	}
@@ -572,6 +577,18 @@ func TestCanaries(t *testing.T) {
 		}
 	}
 	assertNoMarkers(t, places, markers)
+
+	// The audit log says who did what to which secret, and nothing else.
+	names := []string{
+		"canary-repository", "canary-run", "canary-secret", "canary-project", "canary-adder", "canary-identity", "canary-role", "canary-user", "canary-login", "canary-path",
+		"demo-web1", w.web1.ID,
+	}
+	for _, name := range names {
+		if !strings.Contains(audit, name) {
+			t.Errorf("no audit entry has %s, so allowing it hides nothing: remove it here", name)
+		}
+	}
+	assertNoMarkers(t, map[string]string{"the audit log": audit}, slices.DeleteFunc(markers, func(m string) bool { return slices.Contains(names, m) }))
 }
 
 func assertNoMarkers(t *testing.T, places map[string]string, markers []string) {

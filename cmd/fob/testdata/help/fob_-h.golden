@@ -35,6 +35,7 @@ Commands:
   session revoke        End a session, or all of a person's.
   admin bootstrap       Create or recover an administrator, from where the server runs.
   admin token           Issue a session without logging in, from where the server runs.
+  audit                 Show or check the audit log, from where the server runs.
   keys init             Create the store, and its root key if there is none yet.
   keys reroot           Put the store under a new root key.
   keys rotate           Replace the key-encryption key and rewrap everything under it.

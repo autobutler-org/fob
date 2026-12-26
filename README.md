@@ -7,6 +7,7 @@ A small, self-hosted secret store, meant to replace HashiCorp Vault. One binary,
 - OIDC login mapping for GitHub Actions workflows and Kubernetes service accounts
 - Scheduled rotation, and alerts for secrets that are about to expire
 - Arbitrary metadata on every secret
+- An audit log of every access, which shows when someone has edited it
 - A stateless server: run as many replicas as you need, with Postgres holding all the state
 
 **Fob is under construction. Do not keep real secrets in it.** The
@@ -37,8 +38,8 @@ fob doctor
 A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob login --role quark/deploy/prod`.
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
-[docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
-[docs/observability.md](docs/observability.md) what it reports.
+[docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys,
+[docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
 
 ## What the post-quantum claim covers
 

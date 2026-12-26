@@ -35,9 +35,14 @@ func migrateCommand() command {
 		name:    "migrate",
 		summary: "Create or update the database schema.",
 		about: `Apply every pending migration to the database. The migrations are built into
-this binary. It is safe to run from several servers at once and to repeat.`,
+this binary. It is safe to run from several servers at once and to repeat.
+
+With --server-role, also give a Postgres role what 'fob serve' needs and no more:
+it can add entries to the audit log and cannot change them. The role must exist
+and must not be the one that migrates. Repeat this after every upgrade.`,
 		env: databaseEnv,
-		setup: func(*flag.FlagSet) runner {
+		setup: func(fs *flag.FlagSet) runner {
+			role := fs.String("server-role", "", "the Postgres `role` in the database URL of the servers")
 			return func(ctx context.Context, _ []string, s streams) int {
 				return withDatabase(ctx, s, "migrate", func(pool *pgxpool.Pool) error {
 					applied, version, err := db.Migrate(ctx, pool)
@@ -45,6 +50,12 @@ this binary. It is safe to run from several servers at once and to repeat.`,
 						return err
 					}
 					fmt.Fprintf(s.out, "Applied %d migrations. The schema is at version %d.\n", applied, version)
+					if *role != "" {
+						if err := db.GrantServer(ctx, pool, *role); err != nil {
+							return err
+						}
+						fmt.Fprintf(s.out, "The role %s can run a server.\n", *role)
+					}
 					return nil
 				})
 			}

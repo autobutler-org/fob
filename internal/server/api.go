@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,13 +58,23 @@ type caller struct {
 	store.Session
 	role  policy.Role
 	roles []string // the names of what role is made of
+	// store does everything in the transaction that also writes entry.
+	store *store.Store
+	// entry is what the audit log will say. A handler adds which version it
+	// was about.
+	entry *store.Entry
 }
 
 // route is one entry of the API.
 type route struct {
 	pattern   string
 	operation string
-	handle    func(*Server, *http.Request, caller) (any, error)
+	// action is what the audit log calls it.
+	action string
+	handle func(*Server, *http.Request, caller) (any, error)
+	// writesEntry marks a handler that writes its entry of the audit log
+	// itself, because it needs several transactions. It has no caller.store.
+	writesEntry bool
 }
 
 // The routes of the API that are open to anyone.
@@ -79,32 +90,32 @@ func routes() []route {
 		metadata = " /v1/secret/metadata/{project}/{secret}/{environment}"
 	)
 	return []route{
-		{"GET" + data, opRead, (*Server).readSecret},
-		{"POST" + data, opWrite, (*Server).writeSecret},
-		{"PUT" + data, opWrite, (*Server).writeSecret},
-		{"DELETE" + data, opWrite, (*Server).deleteSecret},
-		{"GET" + metadata, opCheck, (*Server).readMetadata},
-		{"POST" + metadata, opWrite, (*Server).writeMetadata},
-		{"PUT" + metadata, opWrite, (*Server).writeMetadata},
-		{"DELETE" + metadata, opWrite, (*Server).destroySecret},
-		{"GET /v1/secret/metadata/{project}", opCheck, (*Server).listSecrets},
-		{"GET /v1/fob/projects/{project}/shape", opShape, (*Server).readShape},
-		{"PUT /v1/fob/projects/{project}/shape", opShape, (*Server).applyShape},
-		{"GET /v1/auth/token/lookup-self", opSession, (*Server).lookupSelf},
-		{"POST /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
-		{"PUT /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
-		{loginRoute, opLogin, (*Server).login},
-		{workloadLogin, opLogin, (*Server).loginWorkload},
-		{workloadLoginPut, opLogin, (*Server).loginWorkload},
-		{"POST /v1/fob/password", opAccount, (*Server).changePassword},
-		{"GET /v1/fob/users", opAccount, manages((*Server).listUsers)},
-		{"POST /v1/fob/users", opAccount, manages((*Server).addUser)},
-		{"POST /v1/fob/users/{username}/reset", opAccount, manages((*Server).resetUser)},
-		{"POST /v1/fob/users/{username}/disable", opAccount, manages((*Server).disableUser)},
-		{"POST /v1/fob/users/{username}/unlock", opAccount, manages((*Server).unlockUser)},
-		{"DELETE /v1/fob/users/{username}/sessions", opAccount, manages((*Server).revokeSessionsOf)},
-		{"GET /v1/fob/sessions", opAccount, manages((*Server).listSessions)},
-		{"DELETE /v1/fob/sessions/{id}", opAccount, manages((*Server).revokeSession)},
+		{"GET" + data, opRead, "read", (*Server).readSecret, false},
+		{"POST" + data, opWrite, "write", (*Server).writeSecret, false},
+		{"PUT" + data, opWrite, "write", (*Server).writeSecret, false},
+		{"DELETE" + data, opWrite, "delete", (*Server).deleteSecret, false},
+		{"GET" + metadata, opCheck, "check", (*Server).readMetadata, false},
+		{"POST" + metadata, opWrite, "metadata.write", (*Server).writeMetadata, false},
+		{"PUT" + metadata, opWrite, "metadata.write", (*Server).writeMetadata, false},
+		{"DELETE" + metadata, opWrite, "destroy", (*Server).destroySecret, false},
+		{"GET /v1/secret/metadata/{project}", opCheck, "list", (*Server).listSecrets, false},
+		{"GET /v1/fob/projects/{project}/shape", opShape, "shape.read", (*Server).readShape, false},
+		{"PUT /v1/fob/projects/{project}/shape", opShape, "shape.apply", (*Server).applyShape, false},
+		{"GET /v1/auth/token/lookup-self", opSession, "session.show", (*Server).lookupSelf, false},
+		{"POST /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},
+		{"PUT /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},
+		{loginRoute, opLogin, "login", (*Server).login, true},
+		{workloadLogin, opLogin, "login", (*Server).loginWorkload, true},
+		{workloadLoginPut, opLogin, "login", (*Server).loginWorkload, true},
+		{"POST /v1/fob/password", opAccount, "password.change", (*Server).changePassword, true},
+		{"GET /v1/fob/users", opAccount, "user.list", manages((*Server).listUsers), false},
+		{"POST /v1/fob/users", opAccount, "user.add", manages((*Server).addUser), false},
+		{"POST /v1/fob/users/{username}/reset", opAccount, "user.reset", manages((*Server).resetUser), false},
+		{"POST /v1/fob/users/{username}/disable", opAccount, "user.disable", manages((*Server).disableUser), false},
+		{"POST /v1/fob/users/{username}/unlock", opAccount, "user.unlock", manages((*Server).unlockUser), false},
+		{"DELETE /v1/fob/users/{username}/sessions", opAccount, "session.revoke", manages((*Server).revokeSessionsOf), false},
+		{"GET /v1/fob/sessions", opAccount, "session.list", manages((*Server).listSessions), false},
+		{"DELETE /v1/fob/sessions/{id}", opAccount, "session.revoke", manages((*Server).revokeSession), false},
 	}
 }
 
@@ -118,21 +129,11 @@ func (s *Server) Handler() http.Handler {
 			defer cancel()
 			req = req.WithContext(ctx)
 			req.Body = http.MaxBytesReader(w, req.Body, maxBody)
-			var who caller
-			switch r.pattern {
-			case loginRoute:
-				who.Method = store.MethodPassword
-			case workloadLogin, workloadLoginPut:
-				who.Method = s.workloads.Method(req.PathValue("issuer"))
-			default:
-				var err error
-				if who, err = s.authenticate(req); err != nil {
-					respond(w, req, nil, err)
-					return
-				}
+			entry := newEntry(req, r.action)
+			body, err := s.serve(req, r, entry)
+			if err != nil {
+				err = s.auditFailure(ctx, entry, err)
 			}
-			telemetry.Describe(ctx).AuthMethod = who.Method
-			body, err := r.handle(s, req, who)
 			respond(w, req, body, err)
 		})
 	}
@@ -154,6 +155,52 @@ func (s *Server) Handler() http.Handler {
 	probe("GET /v1/fob/health", func(ctx context.Context) error { return s.health.check(ctx, s.pool.Ping) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) { respond(w, req, nil, errNoRoute) })
 	return s.telemetry.Middleware(mux)
+}
+
+// serve runs one route. Unless it fails, its entry has been written to the audit
+// log when it returns, so only then may anything leave the server.
+func (s *Server) serve(req *http.Request, r route, entry *store.Entry) (body any, err error) {
+	who := caller{entry: entry}
+	switch r.pattern {
+	case loginRoute:
+		who.Method = store.MethodPassword
+	case workloadLogin, workloadLoginPut:
+		who.Method = s.workloads.Method(req.PathValue("issuer"))
+	default:
+		if who, err = s.authenticate(req); err != nil {
+			return nil, err
+		}
+		who.entry = entry
+		entry.Subject, entry.Role, entry.Session = who.Identity, strings.Join(who.roles, ", "), who.ID
+	}
+	telemetry.Describe(req.Context()).AuthMethod = who.Method
+	entry.Method = who.Method
+	if r.writesEntry {
+		return r.handle(s, req, who)
+	}
+	// Read before the transaction begins, so that a client who sends slowly
+	// does not hold a database connection.
+	raw, readErr := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), failing{readErr}))
+	err = s.store.Do(req.Context(), entry, func(st *store.Store) error {
+		who.store = st
+		body, err = r.handle(s, req, who)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// failing ends a request body as it ended when it was read the first time.
+type failing struct{ err error }
+
+func (f failing) Read([]byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	return 0, io.EOF
 }
 
 func describe(req *http.Request, pattern, operation string) {
@@ -182,12 +229,12 @@ func (s *Server) authenticate(req *http.Request) (caller, error) {
 	// A role that is no longer in the config allows nothing.
 	if session.Method == store.MethodPassword {
 		role, names := policy.OfPerson(s.roles, session.Identity)
-		return caller{session, role, names}, nil
+		return caller{Session: session, role: role, roles: names}, nil
 	}
 	if !s.workloads.Current(session) {
-		return caller{session, policy.Role{}, []string{}}, nil
+		return caller{Session: session, roles: []string{}}, nil
 	}
-	return caller{session, s.roles[session.Role], []string{session.Role}}, nil
+	return caller{Session: session, role: s.roles[session.Role], roles: []string{session.Role}}, nil
 }
 
 // address returns the secret req names if the caller may use verb on it. A
@@ -207,18 +254,20 @@ func (s *Server) readSecret(req *http.Request, who caller) (any, error) {
 	}
 	var v store.Version
 	if raw := req.URL.Query().Get("version"); raw == "" || raw == "0" {
-		v, err = s.store.Get(req.Context(), a)
-		err = s.explainMissing(req.Context(), a, err)
+		v, err = who.store.Get(req.Context(), a)
+		err = explainMissing(req.Context(), who.store, a, err)
 	} else {
 		number, parseErr := strconv.ParseInt(raw, 10, 64)
 		if parseErr != nil {
 			return nil, errBadRequest
 		}
-		v, err = s.store.GetVersion(req.Context(), a, number)
+		who.entry.Version = number
+		v, err = who.store.GetVersion(req.Context(), a, number)
 	}
 	if err != nil {
 		return nil, err
 	}
+	who.entry.Version = v.Number
 	fields := make(map[string]string, len(v.Fields))
 	for name, value := range v.Fields {
 		fields[name] = string(value.Reveal())
@@ -243,10 +292,11 @@ func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 	for name, value := range in.Data {
 		fields[name] = redact.New([]byte(value))
 	}
-	number, err := s.store.Put(req.Context(), a, fields, in.Expires, in.Options.expect())
+	number, err := who.store.Put(req.Context(), a, fields, in.Expires, in.Options.expect())
 	if err != nil {
 		return nil, err
 	}
+	who.entry.Version = number
 	return data(map[string]any{"version": number}), nil
 }
 
@@ -255,7 +305,7 @@ func (s *Server) deleteSecret(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, s.store.Delete(req.Context(), a)
+	return nil, who.store.Delete(req.Context(), a)
 }
 
 func (s *Server) destroySecret(req *http.Request, who caller) (any, error) {
@@ -263,7 +313,7 @@ func (s *Server) destroySecret(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return nil, s.store.Destroy(req.Context(), a)
+	return nil, who.store.Destroy(req.Context(), a)
 }
 
 func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
@@ -271,11 +321,11 @@ func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	history, latest, err := s.store.History(req.Context(), a)
+	history, latest, err := who.store.History(req.Context(), a)
 	if err != nil {
-		return nil, s.explainMissing(req.Context(), a, err)
+		return nil, explainMissing(req.Context(), who.store, a, err)
 	}
-	custom, revision, err := s.store.Metadata(req.Context(), a)
+	custom, revision, err := who.store.Metadata(req.Context(), a)
 	if err != nil {
 		return nil, err
 	}
@@ -305,17 +355,18 @@ func (s *Server) writeMetadata(req *http.Request, who caller) (any, error) {
 	if err := decode(req, &in); err != nil {
 		return nil, err
 	}
-	revision, err := s.store.SetMetadata(req.Context(), a, in.Custom, in.Options.expect())
+	revision, err := who.store.SetMetadata(req.Context(), a, in.Custom, in.Options.expect())
 	if err != nil {
 		return nil, err
 	}
+	who.entry.Version = revision
 	return data(map[string]any{"metadata_revision": revision}), nil
 }
 
 // listSecrets lists only what the caller may check. A project with nothing in
 // it and one the caller may not see give the same answer.
 func (s *Server) listSecrets(req *http.Request, who caller) (any, error) {
-	secrets, err := s.store.List(req.Context(), req.PathValue("project"))
+	secrets, err := who.store.List(req.Context(), req.PathValue("project"))
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +388,7 @@ func (s *Server) lookupSelf(_ *http.Request, who caller) (any, error) {
 }
 
 func (s *Server) revokeSelf(req *http.Request, who caller) (any, error) {
-	return nil, s.store.EndSession(req.Context(), who.ID)
+	return nil, who.store.EndSession(req.Context(), who.ID)
 }
 
 // options is Vault's check-and-set. Without cas a write always happens.

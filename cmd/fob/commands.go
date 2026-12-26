@@ -79,6 +79,7 @@ func commands() []command {
 		sessionRevokeCommand(),
 		adminBootstrapCommand(),
 		adminTokenCommand(),
+		auditCommand(),
 		keysInitCommand(),
 		keysRerootCommand(),
 		keysRotateCommand(),

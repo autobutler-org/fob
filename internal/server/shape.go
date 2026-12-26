@@ -19,10 +19,10 @@ var commitPattern = regexp.MustCompile(`^([0-9a-f]{7,64})?$`)
 // readShape shows a project's shape. Someone with a grant on it sees every
 // declaration, and others only secrets they may check. A project with no shape
 // and one the caller may see nothing of give the same answer.
-func (s *Server) readShape(req *http.Request, who caller) (any, error) {
+func (*Server) readShape(req *http.Request, who caller) (any, error) {
 	project := req.PathValue("project")
 	granted := who.role.MayShape(policy.Add, project)
-	registered, err := s.store.Shape(req.Context(), project)
+	registered, err := who.store.Shape(req.Context(), project)
 	if !granted && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalid)) {
 		return nil, errDenied
 	}
@@ -36,7 +36,7 @@ func (s *Server) readShape(req *http.Request, who caller) (any, error) {
 	return data(seen), nil
 }
 
-func (s *Server) applyShape(req *http.Request, who caller) (any, error) {
+func (*Server) applyShape(req *http.Request, who caller) (any, error) {
 	project := req.PathValue("project")
 	if !who.role.MayShape(policy.Add, project) {
 		return nil, errDenied
@@ -52,14 +52,15 @@ func (s *Server) applyShape(req *http.Request, who caller) (any, error) {
 	if err != nil || !commitPattern.MatchString(in.Commit) {
 		return nil, errBadShape
 	}
-	changes, err := s.store.ApplyShape(req.Context(), project, declared, in.Commit, who.role.MayShape(policy.Full, project))
+	changes, err := who.store.ApplyShape(req.Context(), project, declared, in.Commit, who.role.MayShape(policy.Full, project))
 	if err != nil {
 		return nil, err
 	}
-	registered, err := s.store.Shape(req.Context(), project)
+	registered, err := who.store.Shape(req.Context(), project)
 	if err != nil {
 		return nil, err
 	}
+	who.entry.Version = registered.Revision
 	return data(struct {
 		shape.Changes
 		Shape shapeView `json:"shape"`
@@ -113,11 +114,11 @@ func describeShape(project string, s store.Shape, role policy.Role) shapeView {
 
 // explainMissing tells a secret that is declared and has no value from one that
 // does not exist. The caller may check a.
-func (s *Server) explainMissing(ctx context.Context, a store.Address, err error) error {
+func explainMissing(ctx context.Context, st *store.Store, a store.Address, err error) error {
 	if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	registered, shapeErr := s.store.Shape(ctx, a.Project)
+	registered, shapeErr := st.Shape(ctx, a.Project)
 	if shapeErr != nil {
 		return err // it is still not found
 	}
