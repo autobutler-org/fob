@@ -56,6 +56,8 @@ func commands() []command {
 		runCommand(),
 		exportCommand(),
 		trustCommand(),
+		initCommand(),
+		syncCommand(),
 		getCommand(),
 		setCommand(),
 		lsCommand(),

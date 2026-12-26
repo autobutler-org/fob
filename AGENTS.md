@@ -19,6 +19,8 @@ internal/config/    the server's config file: strict YAML, no secrets in it; exp
 internal/shape/     what a project declares: checking and merging shapes, and whether a value may be written; no YAML, no SQL
 internal/manifest/  the strict fob.yaml parser, with file and line in every error; schema/fob.schema.json is kept in step by a test
 internal/delivery/  what an application receives in one environment: values, files, templates and quoting; and what a person approves
+internal/dotenv/    reads and writes .env files, using only what bash, Node, python-dotenv and Docker Compose read alike
+internal/localfiles/ writes and deletes the files of `fob sync` in a working copy: confinement, git checks, replacing in one step
 internal/policy/    what a role may do; no SQL, no HTTP
 internal/hybridtls/ the one TLS configuration, for both ends; tlstest/ writes certificates for tests
 internal/password/  Argon2id, how many run at once, and which passwords are acceptable
@@ -37,7 +39,7 @@ sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
 docs/               manifest.md (fob.yaml, the shape, status and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
-.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, make check, govulncheck), pr-title.yml (title and
+.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-dotenv, make check, govulncheck), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
 ```
 
@@ -107,6 +109,9 @@ must not break it: add first, remove in a later release.
 
 Write the test first, watch it fail, write the least code that passes, then refactor. Tests sit beside the code and use
 the standard `testing` package only.
+
+`make test/dotenv` checks `.env` files with the programs and libraries that read them. Without it, only the readers that
+are installed run.
 
 Database tests skip without Postgres. Run `make serve/postgres`, then `make test/db`. Test anything that touches shared
 rows with two stores on one database.

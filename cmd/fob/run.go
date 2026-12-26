@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/delivery"
+	"github.com/autobutler-org/fob/internal/manifest"
 	"github.com/autobutler-org/fob/internal/redact"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -87,7 +90,11 @@ them. A protected environment has to be named with --env.`,
 }
 
 func export(ctx context.Context, s streams, name, envFlag string) error {
-	d, err := deliver(ctx, s, name, envFlag, false)
+	found, err := loadManifest()
+	if err != nil {
+		return err
+	}
+	d, err := deliver(ctx, s, name, found, envFlag, toShell)
 	if err != nil {
 		return err
 	}
@@ -111,18 +118,41 @@ func export(ctx context.Context, s streams, name, envFlag string) error {
 	return err
 }
 
-// deliver works out what fob.yaml declares for the chosen environment. files
-// says whether to include its files.
-func deliver(ctx context.Context, s streams, name, envFlag string, files bool) (delivery.Delivery, error) {
+// destination is where a delivery goes.
+type destination int
+
+const (
+	toCommand destination = iota
+	// toShell gets no files.
+	toShell
+	// toDisk gets nothing from a protected environment, and nothing from the
+	// shell.
+	toDisk
+)
+
+func errNotToDisk(env string) error {
+	return fmt.Errorf("%s is a protected environment, so its secrets are never written into a repo: use `fob run --env %s`, or sync another environment", env, env)
+}
+
+// deliver works out what found declares for the chosen environment.
+func deliver(ctx context.Context, s streams, name string, found foundManifest, envFlag string, to destination) (delivery.Delivery, error) {
 	none := delivery.Delivery{}
-	found, err := loadManifest()
-	if err != nil {
-		return none, err
-	}
 	m := found.Manifest
+	if env := cmp.Or(envFlag, os.Getenv("FOB_ENV"), m.DefaultEnv); to == toDisk && m.Environments[env].Protected {
+		return none, errNotToDisk(env)
+	}
 	env, err := delivery.Environment(m, envFlag, os.Getenv("FOB_ENV"))
 	if err != nil {
 		return none, err
+	}
+	files, lookup := to != toShell, os.LookupEnv
+	if to == toDisk {
+		// The file is for every shell, not for how this one happens to be.
+		lookup = func(string) (string, bool) { return "", false }
+		usesTemplate := slices.ContainsFunc(slices.Collect(maps.Values(m.Files)), func(f manifest.File) bool { return f.Template != "" })
+		if m.Dotenv == "" && !usesTemplate {
+			m.Env = nil // nothing here uses the variables, so read none
+		}
 	}
 	if !files {
 		for path, f := range m.Files {
@@ -144,6 +174,9 @@ func deliver(ctx context.Context, s streams, name, envFlag string, files bool) (
 			return none, err
 		}
 		if m.Environments[env].Protected || delivery.Protected(shapes, env) {
+			if to == toDisk {
+				return none, errNotToDisk(env)
+			}
 			if envFlag == "" {
 				return none, delivery.ErrProtected(env)
 			}
@@ -165,7 +198,7 @@ func deliver(ctx context.Context, s streams, name, envFlag string, files bool) (
 		return none, err
 	}
 	defer root.Close()
-	d, err := delivery.Build(m, env, values, root.FS(), os.LookupEnv)
+	d, err := delivery.Build(m, env, values, root.FS(), lookup)
 	if err != nil {
 		return none, err
 	}
@@ -200,7 +233,11 @@ func runWith(ctx context.Context, s streams, name, envFlag string, args []string
 	if cmd.Err != nil {
 		return 0, fmt.Errorf("find the command (check its name and PATH): %w", cmd.Err)
 	}
-	d, err := deliver(ctx, s, name, envFlag, true)
+	found, err := loadManifest()
+	if err != nil {
+		return 0, err
+	}
+	d, err := deliver(ctx, s, name, found, envFlag, toCommand)
 	if err != nil {
 		return 0, err
 	}

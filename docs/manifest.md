@@ -61,8 +61,29 @@ render:
 [`schema/fob.schema.json`](../schema/fob.schema.json) gives editors completion and checks most of this as you type. The
 first line of the example turns it on in editors that use the YAML language server.
 
-`fob run` and `fob export` use `env` and `files`. `dotenv` and `render` are checked, and nothing uses them yet. `rotate`
-makes a value show as `stale` when it is older than that; nothing rotates it.
+`fob run` and `fob export` use `env` and `files`, and `fob sync` uses `dotenv` as well. `render` is checked, and nothing
+uses it yet. `rotate` makes a value show as `stale` when it is older than that; nothing rotates it.
+
+## Starting from a .env file
+
+```sh
+fob init                        # declares the names in .env.example, if there is one
+fob init --from .env            # declares the names in .env, and stores the values on the server
+```
+
+`fob init --from .env` writes `fob.yaml`, asks you to approve it, registers the shape and stores each value in `dev`. No
+value gets into `fob.yaml`. After that, `fob run` sets the same variables, and you can delete `.env`.
+
+- **Every variable becomes a secret**, because Fob cannot tell which ones are. For one that is not, write a literal:
+  `LOG_LEVEL: {value: info}`.
+- A name that only `.env.example` has gets `required: false`, since the application did without it.
+- **If git has `.env`, now or in its history, Fob warns.** Everyone who has the repo can read those values, so replace
+  them at the services they are for. Importing them does not make them safe again.
+- Tools read some lines differently, such as `KEY=a$b` or `KEY=a#b`. Fob refuses those by name. Single quotes make most of
+  them clear.
+- Variables that `fob.yaml` may not set, such as `NODE_OPTIONS`, are left out with a warning.
+- A value that the server has already is never replaced, and a project that has other secrets is refused. If the command
+  stops partway, run it again.
 
 ## Rules
 
@@ -109,6 +130,31 @@ started, and everything that is missing is listed with the `fob set` commands fo
 `eval "$(fob export)"` sets the variables in the shell you are in, or in an `.envrc` for direnv. It writes no files. A
 literal that an earlier export set counts as already set, so start a new shell to change environments. A few names, such
 as `USERNAME`, `UID` and `SECONDS`, mean something to a shell itself. `fob export` refuses those, and `fob run` does not.
+
+## Writing files
+
+Some tools need a real file. `fob sync` writes the variables to the file that `dotenv` names, and each entry of `files` to
+its path. `fob run` needs neither.
+
+```sh
+fob sync --dry-run              # what it would do
+fob sync
+fob sync --clean                # deletes every file it wrote here, without a login
+```
+
+- **Where.** Only below the directory of `fob.yaml`, never through a symbolic link, and never in `.git` or `.github`. In a
+  git repo, git has to ignore the file and must not track it. If one file is refused, none is written.
+- **How.** Only you can read them: the mode is `0600`, unless `mode` says less. Each file is replaced in one step, so an
+  interruption leaves the old one or the new one. What it leaves in `.fob-sync`, git ignores and the next sync removes.
+- **Files that are not Fob's.** Fob keeps a record of what it wrote, beside your login. It does not replace a file that it
+  did not write, or that was changed since, without `--adopt`.
+- **Entries that are gone.** Their files are deleted on the next sync. One that was changed is reported and stays. The
+  same goes for the file of a secret that has no value in this environment.
+- **Protected environments** are refused. Use `fob run --env prod`.
+- **Your shell** changes nothing here. A literal is written as `fob.yaml` has it.
+- **The dotenv file** also has the `env` variables of `files`, with full paths. bash, Node, python-dotenv and Docker Compose
+  read it alike. A few values have no form that all of them do, such as one with both `'` and `$`. Fob refuses those by
+  name: use an entry of `files`, or `fob run`.
 
 ## Approving a file
 

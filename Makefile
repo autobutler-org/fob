@@ -104,6 +104,21 @@ test/race: ## Run the tests with the race detector
 test/db: ## Run every test, the database tests included, against Postgres (start it with make serve/postgres)
 	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' $(GO) test -race -count=1 ./...
 
+DOTENV_READERS := $(CURDIR)/build/dotenv-readers
+
+.PHONY: test/dotenv
+test/dotenv: ## Check that bash, Node, python-dotenv and Docker Compose read Fob's .env files alike (needs all four and network)
+	for tool in bash node npm python3 docker; do
+		if ! command -v "$$tool" >/dev/null 2>&1; then
+			echo "$$tool is not installed. Install it, then run \`make test/dotenv\` again."
+			exit 1
+		fi
+	done
+	mkdir -p '$(DOTENV_READERS)'
+	npm install --silent --no-save --ignore-scripts --prefix '$(DOTENV_READERS)' dotenv@18.0.10
+	python3 -m pip install --quiet --disable-pip-version-check --upgrade --target '$(DOTENV_READERS)/python' python-dotenv==1.2.4
+	FOB_DOTENV_READERS='$(DOTENV_READERS)' $(GO) test -count=1 ./internal/dotenv
+
 .PHONY: test/golden
 test/golden: ## Rewrite the CLI's golden files (cmd/fob/testdata) from the current output; review the diff
 	UPDATE_GOLDEN=1 $(GO) test -count=1 ./cmd/fob

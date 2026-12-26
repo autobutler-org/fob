@@ -13,6 +13,8 @@ Commands:
   run                   Run a command with the secrets fob.yaml declares.
   export                Print the declared variables for a shell to evaluate.
   trust                 Approve what fob.yaml asks for.
+  init                  Write a fob.yaml, from a .env file if there is one.
+  sync                  Write the .env and other files fob.yaml declares.
   get                   Print a secret's value.
   set                   Write a new version of a secret.
   ls                    List the secrets in a project.

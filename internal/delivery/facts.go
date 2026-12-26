@@ -37,28 +37,28 @@ func Facts(m manifest.Manifest, server string) []string {
 	}
 	for _, path := range slices.Sorted(maps.Keys(m.Files)) {
 		f := m.Files[path]
-		source := "the template " + shown(f.Template)
+		source := "the template " + Shown(f.Template)
 		if ref := f.Reference; ref.Secret != "" {
 			source = ref.Project + "/" + ref.Secret
 			if ref.Field != "" {
 				source += "#" + ref.Field
 			}
 		}
-		line := "file      " + shown(path) + " from " + source
+		line := "file      " + Shown(path) + " from " + source
 		if f.Env != "" {
 			line += ", with its path in " + f.Env
 		}
 		facts = append(facts, line)
 	}
 	if m.Dotenv != "" {
-		add("file      %s from the variables", shown(m.Dotenv))
+		add("file      %s from the variables", Shown(m.Dotenv))
 	}
 	return facts
 }
 
-// shown quotes a path that could draw on a terminal or be taken for more than
+// Shown quotes a path that could draw on a terminal or be taken for more than
 // one word.
-func shown(path string) string {
+func Shown(path string) string {
 	if quoted := strconv.Quote(path); quoted != `"`+path+`"` || strings.ContainsAny(path, " ,") {
 		return quoted
 	}

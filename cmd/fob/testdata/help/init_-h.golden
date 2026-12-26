@@ -1,0 +1,35 @@
+$ fob init -h
+exit 0
+--- stdout
+usage: fob init [flags]
+
+Write a fob.yaml here. Without --from, it declares the names in .env.example, if
+that is here, and no server is asked.
+
+With --from .env, it declares the names in that file, and in .env.example as
+ones the application can do without. It registers them as 'fob shape apply'
+does, and stores the values in the environment dev on the server. No value gets
+into fob.yaml. After that, 'fob run' sets the same variables. The file itself
+stays as it is.
+
+From a file that ends in .example, .sample or .template, only the names are used.
+
+If --from stops partway, run the same command again.
+
+Flags:
+  --from FILE
+      the .env file to import
+  --project PROJECT
+      the project; without it, the one in FOB_PROJECT or this directory's name
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

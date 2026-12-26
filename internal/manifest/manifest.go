@@ -115,7 +115,8 @@ var (
 	}
 )
 
-func reserved(name string) bool {
+// Reserved reports whether name is a variable that a manifest may not set.
+func Reserved(name string) bool {
 	name = strings.ToUpper(name)
 	return slices.Contains(reservedNames, name) || slices.ContainsFunc(reservedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 }
@@ -125,7 +126,7 @@ func (p *parser) variable(line int, where, name string) {
 	switch {
 	case !variablePattern.MatchString(name):
 		p.fail(line, "%s: %q is not a variable name: use letters, digits and underscores", where, name)
-	case reserved(name):
+	case Reserved(name):
 		p.fail(line, "%s: %s is not for fob.yaml to set, because it changes what code runs or whom a login goes to: use another name", where, name)
 	}
 }
@@ -385,6 +386,9 @@ func (p *parser) check(m *Manifest) {
 	}
 	if m.Dotenv != "" && !localPath(m.Dotenv) {
 		p.fail(p.at("dotenv"), "dotenv: %s", pathRule)
+	}
+	if _, taken := m.Files[m.Dotenv]; taken {
+		p.fail(p.at("dotenv"), "dotenv: %s is an entry of files already: use another path", m.Dotenv)
 	}
 	for _, r := range []struct{ key, path string }{{"kubernetes", m.Render.Kubernetes}, {"systemd", m.Render.Systemd}} {
 		if r.path == "" {
