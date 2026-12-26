@@ -5,13 +5,15 @@ root key       32 random bytes in a file, never in the database
  ├─ session key random; in the store row, encrypted by the root key; authenticates sessions
  └─ KEK        random, one at a time; in the store row, encrypted by the root key
      ├─ password hashes
+     ├─ each project's shape
      ├─ data key   random, one per secret version; encrypted by the KEK
      │   └─ the version's fields
      └─ each secret's metadata
 ```
 
 Everything is AES-256-GCM with random nonces. Fob encrypts before it talks to Postgres, so the database, its log and its
-backups hold only ciphertext, plus names, version numbers, states and dates, which are not encrypted.
+backups hold only ciphertext, plus names, version numbers, states, dates and how many fields a version has, which are
+not encrypted.
 
 Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied
 to any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
@@ -41,8 +43,8 @@ read is always refused.
 
 ## Change the KEK
 
-`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata and the password
-hashes in one transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
+`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata, the shapes and
+the password hashes in one transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
 
 ## Change the root key
 

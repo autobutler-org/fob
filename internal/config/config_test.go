@@ -18,6 +18,7 @@ roles:
     allow:
       - {project: "*", env: [dev], can: write}
       - {project: quark, env: [prod], secrets: [dsn], can: check}
+      - {project: "*", shape: add}
 `
 
 func TestParse(t *testing.T) {
@@ -35,6 +36,8 @@ func TestParse(t *testing.T) {
 		{"unknown key", "root_keys:", "root_key:", `unknown key "root_key"`},
 		{"unknown key in a rule", "can: write", "can: write, deny: true", `unknown key "deny"`},
 		{"unknown verb", "can: write", "can: admin", "not check, read or write"},
+		{"unknown shape grant", "can: write}", "can: write}\n      - {project: quark, shape: all}", "not add or full"},
+		{"shape with environments", "can: write}", "can: write, shape: add}", "a rule of its own"},
 		{"bad username", "developers:", "developers:\n    people: [Dana Smith]", "not a username"},
 		{"bad network", "tls:", "proxy_protocol: [10.0.0.1]\ntls:", "not a network"},
 		{"no verb", ", can: write", "", "can is required"},

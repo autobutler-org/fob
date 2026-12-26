@@ -14,7 +14,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
 - A caller's `traceparent` is continued. Baggage and `tracestate` are ignored.
 - The CLI sends nothing, even when these variables are set.
 
-No secret value, secret name, field, project, environment, user or URL is ever in a trace, metric or log.
+No secret value, secret name, field, project, user or URL is ever in a trace, metric or log. An environment is in
+`fob.secret.states` only, and only by a name from the server config.
 
 ## Metrics
 
@@ -28,6 +29,7 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.operations` | counter | {operation} | `fob.operation`, `fob.auth.method`, `fob.outcome`, `error.type` | Operations by how they ended |
 | `fob.auth.denials` | counter | {denial} | `fob.auth.method`, `fob.denial.reason` | Requests refused for want of a login or a grant |
 | `fob.password.hash.wait.duration` | histogram | s | `fob.outcome` | Time spent waiting for one of the four passwords hashed at a time |
+| `fob.secret.states` | gauge | {secret} | `fob.environment`, `fob.secret.state` | Declared secrets that are not retired, read from Postgres. Every server reports the same numbers, so take the maximum over servers and not the sum. Absent while Postgres is down |
 | `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included |
 | `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
 | `db.client.operation.duration` | histogram | s | `db.system.name`, `db.operation.name`, `error.type` | Time of one query, by its fixed name |
@@ -47,11 +49,13 @@ A test fails when the server exports a metric or an attribute that is not in thi
 
 | Attribute | Values |
 | --- | --- |
-| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account` |
+| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
 | `fob.provider` | `github`, `kubernetes` |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
+| `fob.environment` | An environment that a role in the server config names; `other` for the rest together |
+| `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `n/a` (marked `not_applicable`) |
 | `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
 
 ## Alerts

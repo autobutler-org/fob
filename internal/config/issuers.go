@@ -225,7 +225,10 @@ func (c *Config) addProject(roles map[string]policy.Role, name string) error {
 		}
 		if len(all) > 0 {
 			everywhere := may(policy.Check, slices.Sorted(maps.Keys(all))...)
-			roles[name+"/main"] = policy.Role{Issuer: githubIssuer, Claims: trusted, Allow: everywhere}
+			roles[name+"/main"] = policy.Role{
+				Issuer: githubIssuer, Claims: trusted,
+				Allow: append(slices.Clone(everywhere), policy.Rule{Project: name, Shape: policy.Full}),
+			}
 			roles[name+"/pull-request"] = policy.Role{
 				Issuer: githubIssuer, Allow: everywhere,
 				Claims: map[string]policy.Values{claimRepository: {g.RepositoryID}, claimEvent: {"pull_request"}},
@@ -300,15 +303,16 @@ func (c Config) checkWorkloadRole(r policy.Role) error {
 		fail("claims need event_name, such as [push, workflow_dispatch]")
 	}
 	// Nothing about a pull request's ref can be said in advance, so a role
-	// for nothing else may leave it out, if it shows no values.
-	pullRequests := slices.Equal(events, policy.Values{"pull_request"}) && !r.Reads()
+	// for nothing else may leave it out, if it needs no trust.
+	trusted := r.Reads() || slices.ContainsFunc(r.Allow, func(rule policy.Rule) bool { return rule.Shape == policy.Full })
+	pullRequests := slices.Equal(events, policy.Values{"pull_request"}) && !trusted
 	if len(r.Claims[claimEnvironment])+len(r.Claims[claimRef])+len(r.Claims[claimWorkflow]) == 0 && !pullRequests {
 		fail("claims need environment, ref or job_workflow_ref: without one, every branch can take the role")
 	}
-	if r.Reads() && !r.AllowUntrustedEvents {
+	if trusted && !r.AllowUntrustedEvents {
 		for _, event := range events {
 			if slices.Contains(untrustedEvents, event) {
-				fail("event_name %s can run what an outsider wrote, and the role reads values: remove it, or set allow_untrusted_events: true", event)
+				fail("event_name %s can run what an outsider wrote, and the role reads values or has shape: full: remove it, or set allow_untrusted_events: true", event)
 			}
 		}
 	}

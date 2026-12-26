@@ -33,6 +33,9 @@ roles:
     allow:
       - {project: "*", env: [dev], can: write}
       - {project: quark, env: [prod], secrets: [db], can: check}
+      - {project: "*", shape: add}
+  ci-main:
+    allow: [{project: quark, shape: full}]
 ```
 
 The database URL needs `sslmode=verify-full`. One on the same machine can have `sslmode=disable` instead.
@@ -44,6 +47,13 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 | `check` | Seeing that a secret exists, its history and its metadata, never a value |
 | `read` | `check`, and reading values |
 | `write` | `read`, and writing and deleting |
+
+| `shape` | Allows, on the whole project |
+| --- | --- |
+| `add` | Seeing every declaration in the project's [shape](manifest.md) and adding secrets to it. It takes nothing away |
+| `full` | `add`, and changing and retiring secrets. Give it only to what runs on the main branch |
+
+A `shape` rule has only `project` beside it, and it shows and changes no values.
 
 What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
@@ -123,7 +133,7 @@ A project stands for these roles. `fob doctor --roles` prints them in full.
 | Role | Who can take it | Allows |
 | --- | --- | --- |
 | `quark/deploy/prod` | A job in a GitHub environment mapped to `prod`, on one of `refs`, started by `push` or `workflow_dispatch` | `read` in `prod` |
-| `quark/main` | Any job on one of `refs`, started the same ways | `check` in every environment the project maps |
+| `quark/main` | Any job on one of `refs`, started the same ways | `check` in every environment the project maps, and `shape: full` |
 | `quark/pull-request` | A `pull_request` job | `check` in every environment the project maps |
 | `quark/workload/prod` | The service account in a namespace mapped to `prod` | `read` in `prod` |
 
@@ -162,9 +172,10 @@ The server does not start with a role that lets in more than it seems to:
 
 - its issuer has no `audience`
 - for GitHub, `claims` lack `repository_id`, an owner ID, `event_name`, or all of `environment`, `ref` and
-  `job_workflow_ref` (a role that only checks may name just the event `pull_request`)
-- for GitHub, it reads or writes and lists `pull_request`, `pull_request_target`, `issue_comment` or `workflow_run`.
-  `allow_untrusted_events: true` allows that, and then **whoever can cause the event may get the values**
+  `job_workflow_ref` (a role that only checks, or adds to the shape, may name just the event `pull_request`)
+- for GitHub, it reads or writes, or has `shape: full`, and lists `pull_request`, `pull_request_target`, `issue_comment` or `workflow_run`.
+  `allow_untrusted_events: true` allows that, and then **whoever can cause the event may get the values** or
+  retire secrets
 - for Kubernetes, `claims` lack an exact `sub`
 
 GitHub's `sub` is never needed. It has several formats, and a repository can change its own.
@@ -231,6 +242,14 @@ token in `X-Vault-Token` or `Authorization: Bearer`. Values are strings. Nothing
 `DELETE` on `data` leaves the versions, and `fob rollback` brings the last one back. `DELETE` on `metadata` erases them
 all. Both use up a version number, so a write whose `cas` is from before the removal conflicts. Take `cas` from
 `latest_version` in the metadata.
+
+`GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md). A write that does not
+follow the shape gets a 422 that says what to do and never names the secret or repeats the value. **A project with no
+shape accepts no values**, so after an upgrade from a release without shapes, run `fob shape apply` for each project. What
+was stored before stays readable.
+
+A write can carry `expires_at`, a time in the future as RFC 3339 has it. It is stored in the metadata under that name. For
+a secret with `expiry: required`, a write without it is refused, and so is metadata without it.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
 seconds.

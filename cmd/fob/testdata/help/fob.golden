@@ -17,6 +17,7 @@ Commands:
   rollback              Make an older version current again.
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
+  shape apply           Register the secrets that fob.yaml declares.
   login                 Log in with a password, or as a job, pod or host.
   logout                End the session and forget the login.
   passwd                Change your password.

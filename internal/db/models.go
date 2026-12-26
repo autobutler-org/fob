@@ -6,6 +6,8 @@ package db
 
 import (
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Account struct {
@@ -46,6 +48,7 @@ type SecretVersion struct {
 	WrappedKey  []byte
 	Fields      []byte
 	CreatedAt   time.Time
+	FieldCount  pgtype.Int4
 }
 
 type Session struct {
@@ -56,6 +59,13 @@ type Session struct {
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	Mac       []byte
+}
+
+type Shape struct {
+	Project   string
+	Revision  int64
+	Shape     []byte
+	UpdatedAt time.Time
 }
 
 type Store struct {

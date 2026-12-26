@@ -21,6 +21,7 @@ export FOB_SERVER=https://fob.example.com FOB_PROJECT=quark
 fob login --setup sam           # the first time, with the code an operator gave you
 fob login sam                   # after that; fob passwd changes the password
 
+fob shape apply                 # registers the secrets that fob.yaml declares
 fob set db/dev                  # asks for the value, or reads it from standard input
 fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
@@ -32,7 +33,7 @@ fob doctor
 A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob login --role quark/deploy/prod`.
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
-[docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
+[docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
 [docs/observability.md](docs/observability.md) what it reports.
 
 ## What the post-quantum claim covers
@@ -44,7 +45,8 @@ backups to hybrid post-quantum recovery keys.
 
 **Not covered.** OIDC token, host token and certificate signatures are classical, as are any provider APIs that do not
 support hybrid TLS. The connection from Fob to Postgres uses whatever key exchange the Postgres server supports. Secret
-values and custom metadata are encrypted before they are sent to Postgres; names, dates and version numbers are not.
+values, custom metadata and shapes are encrypted before they are sent to Postgres; names, dates, version numbers and how
+many fields a version has are not.
 
 Encryption at rest is symmetric, so it has nothing for a quantum computer to break with Shor's algorithm. Fob does not
 add a post-quantum algorithm there, because it would protect nothing.

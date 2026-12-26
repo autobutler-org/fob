@@ -39,6 +39,7 @@ const (
 	PurposeDataKey  Purpose = "data-key"
 	PurposeFields   Purpose = "fields"
 	PurposeMetadata Purpose = "metadata"
+	PurposeShape    Purpose = "shape"
 
 	PurposeSessionKey Purpose = "session-key"
 	PurposePassword   Purpose = "password-hash"
@@ -52,7 +53,7 @@ type Binding struct {
 	Project     string
 	Secret      string
 	Environment string
-	// Version is the secret version, or the revision for metadata.
+	// Version is the secret version, or the revision for metadata and shapes.
 	Version int64
 	// WrappingKeyID names the key that seals, when that key can be replaced
 	// or shared. It is empty for fields, whose data key seals nothing else.

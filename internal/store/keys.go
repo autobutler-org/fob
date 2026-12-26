@@ -162,7 +162,7 @@ func (s *Store) ReplaceSessionKey(ctx context.Context) (ended int64, err error) 
 }
 
 // RotateKEK replaces the KEK and re-encrypts everything under it: every data
-// key, all metadata and the password hashes. The fields themselves are not touched. It returns how
+// key, all metadata, the password hashes and the shapes. The fields themselves are not touched. It returns how
 // many versions it rewrapped.
 //
 // It is one transaction. Until it commits, every reader sees the old KEK and
@@ -240,8 +240,24 @@ func (s *Store) RotateKEK(ctx context.Context) (versions int, err error) {
 			}
 			rehoused[i] = db.ReencryptPasswordParams{Password: sealed, Username: r.Username}
 		}
+		if err := batchError(q.ReencryptPassword(ctx, rehoused).Exec); err != nil {
+			return err
+		}
+
+		shapes, err := q.ReadShapes(ctx, "")
+		if err != nil {
+			return err
+		}
+		reshaped := make([]db.ReencryptShapeParams, len(shapes))
+		for i, r := range shapes {
+			sealed, err := reseal(envelope.PurposeShape, Address{Project: r.Shape.Project}, r.Shape.Revision, r.Shape.Shape)
+			if err != nil {
+				return err
+			}
+			reshaped[i] = db.ReencryptShapeParams{Shape: sealed, Project: r.Shape.Project}
+		}
 		versions = len(keys)
-		return batchError(q.ReencryptPassword(ctx, rehoused).Exec)
+		return batchError(q.ReencryptShape(ctx, reshaped).Exec)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("rotate the key-encryption key: %w", err)

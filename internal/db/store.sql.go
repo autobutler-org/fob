@@ -110,8 +110,8 @@ func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, er
 }
 
 const insertCurrentVersion = `-- name: InsertCurrentVersion :one
-INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields)
-VALUES ($1, $2, $3, $4, 'current', $5, $6, $7)
+INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count)
+VALUES ($1, $2, $3, $4, 'current', $5, $6, $7, $8::integer)
 RETURNING created_at
 `
 
@@ -123,6 +123,7 @@ type InsertCurrentVersionParams struct {
 	KekID       string
 	WrappedKey  []byte
 	Fields      []byte
+	FieldCount  int32
 }
 
 func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVersionParams) (time.Time, error) {
@@ -134,6 +135,7 @@ func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVer
 		arg.KekID,
 		arg.WrappedKey,
 		arg.Fields,
+		arg.FieldCount,
 	)
 	var created_at time.Time
 	err := row.Scan(&created_at)
@@ -299,7 +301,7 @@ func (q *Queries) ListWrappedKeys(ctx context.Context) ([]ListWrappedKeysRow, er
 }
 
 const lockSecret = `-- name: LockSecret :one
-SELECT latest_version, metadata_revision FROM secrets
+SELECT latest_version, metadata, metadata_revision FROM secrets
 WHERE project = $1 AND secret = $2 AND environment = $3
 FOR UPDATE
 `
@@ -312,13 +314,14 @@ type LockSecretParams struct {
 
 type LockSecretRow struct {
 	LatestVersion    int64
+	Metadata         []byte
 	MetadataRevision int64
 }
 
 func (q *Queries) LockSecret(ctx context.Context, arg LockSecretParams) (LockSecretRow, error) {
 	row := q.db.QueryRow(ctx, lockSecret, arg.Project, arg.Secret, arg.Environment)
 	var i LockSecretRow
-	err := row.Scan(&i.LatestVersion, &i.MetadataRevision)
+	err := row.Scan(&i.LatestVersion, &i.Metadata, &i.MetadataRevision)
 	return i, err
 }
 
@@ -418,7 +421,7 @@ func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
 }
 
 const readVersion = `-- name: ReadVersion :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
 FROM store, secret_versions v
 WHERE v.project = $1 AND v.secret = $2 AND v.environment = $3
   AND CASE WHEN $4::bigint = 0 THEN v.state = 'current' ELSE v.version = $4::bigint END
@@ -463,6 +466,7 @@ func (q *Queries) ReadVersion(ctx context.Context, arg ReadVersionParams) (ReadV
 		&i.SecretVersion.WrappedKey,
 		&i.SecretVersion.Fields,
 		&i.SecretVersion.CreatedAt,
+		&i.SecretVersion.FieldCount,
 	)
 	return i, err
 }
