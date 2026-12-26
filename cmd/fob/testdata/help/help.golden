@@ -17,7 +17,7 @@ Commands:
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
   shape apply           Register the secrets that fob.yaml declares.
-  login                 Log in with a password, or as a job or pod.
+  login                 Log in with a password, or as a job, pod or host.
   logout                End the session and forget the login.
   passwd                Change your password.
   whoami                Show the login in use.
@@ -37,6 +37,7 @@ Commands:
   keys reroot           Put the store under a new root key.
   keys rotate           Replace the key-encryption key and rewrap everything under it.
   keys new-session-key  End every session and replace the key that authenticates them.
+  host-key create       Create the key a Linux host logs in with.
   migrate               Create or update the database schema.
   version               Print the version stamped into this binary.
 

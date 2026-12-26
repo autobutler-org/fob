@@ -55,9 +55,9 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | --- | --- |
 | `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
-| `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes` |
+| `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
 | `fob.provider` | `github`, `kubernetes` |
-| `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job or a pod, `bad_jwt` (malformed, signature, algorithm, issuer or audience), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
+| `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `other` for the rest together |
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `n/a` (marked `not_applicable`) |
 | `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `audit`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |

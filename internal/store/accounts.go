@@ -23,6 +23,7 @@ const (
 	MethodPassword   = "password"
 	MethodGitHub     = "github"
 	MethodKubernetes = "kubernetes"
+	MethodHost       = "host"
 )
 
 const (

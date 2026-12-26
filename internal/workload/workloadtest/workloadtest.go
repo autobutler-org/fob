@@ -4,9 +4,11 @@ package workloadtest
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -17,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/hostkey"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 )
@@ -49,6 +52,16 @@ func EC(t testing.TB, id string) Key {
 		t.Fatal(err)
 	}
 	return Key{id, jose.ES256, private}
+}
+
+// Host returns a new host key, and its public part for the config.
+func Host(t testing.TB) (key Key, public string) {
+	t.Helper()
+	pub, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Key{hostkey.ID(pub), jose.EdDSA, private}, base64.StdEncoding.EncodeToString(pub)
 }
 
 // Sign returns a token with claims.
@@ -121,6 +134,12 @@ func Kubernetes(iss, namespace, account string) map[string]any {
 		"iss": iss, "aud": []string{Audience}, "sub": "system:serviceaccount:" + namespace + ":" + account,
 		"kubernetes.io": map[string]any{"namespace": namespace},
 	})
+}
+
+// HostClaims returns the claims of a host's token. issuer is its name in the
+// config.
+func HostClaims(issuer string) map[string]any {
+	return With(Times(), map[string]any{"iss": issuer, "aud": Audience, "sub": issuer, "nbf": nil})
 }
 
 // Issuer serves discovery and keys, at the paths that Kubernetes uses.

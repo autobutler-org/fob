@@ -115,6 +115,8 @@ func TestEntriesSayWho(t *testing.T) {
 		store.Entry{Method: "github", Subject: "acme/app run 812", Role: "demo/deploy/prod", Result: "ok", Version: 2})
 	check("kubernetes", 200, s.want(t, 200, "POST", "/v1/auth/cluster/login", "", workloadBody("demo/workload/prod", pod)).token(t),
 		store.Entry{Method: "kubernetes", Subject: "system:serviceaccount:demo:app", Role: "demo/workload/prod", Result: "ok", Version: 2})
+	check("host", 200, s.want(t, 200, "POST", "/v1/auth/web1/login", "", workloadBody("demo-web1", w.web1.Sign(t, test.HostClaims("web1")))).token(t),
+		store.Entry{Method: "host", Subject: "web1 key " + w.web1.ID, Role: "demo-web1", Result: "ok", Version: 2})
 	check("a person", 403, s.person(t, "dana", "correct horse battery"),
 		store.Entry{Method: "password", Subject: "dana", Role: "developers", Result: "denied", Reason: "not_allowed"})
 

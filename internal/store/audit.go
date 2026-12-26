@@ -42,7 +42,8 @@ type Entry struct {
 	// Method is how the caller proved who they are.
 	Method string `json:"method"`
 	// Subject is a username, "REPOSITORY run ID" for a GitHub job, or a
-	// Kubernetes service account. It is empty when nobody was proved.
+	// Kubernetes service account, or a host and its key. It is empty when nobody
+	// was proved.
 	Subject string `json:"subject,omitempty"`
 	// Role has every role of a person, separated by commas.
 	Role    string `json:"role,omitempty"`

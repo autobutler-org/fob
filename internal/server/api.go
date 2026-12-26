@@ -231,6 +231,9 @@ func (s *Server) authenticate(req *http.Request) (caller, error) {
 		role, names := policy.OfPerson(s.roles, session.Identity)
 		return caller{Session: session, role: role, roles: names}, nil
 	}
+	if !s.workloads.Current(session) {
+		return caller{Session: session, roles: []string{}}, nil
+	}
 	return caller{Session: session, role: s.roles[session.Role], roles: []string{session.Role}}, nil
 }
 

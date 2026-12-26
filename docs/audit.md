@@ -20,8 +20,8 @@ fob audit --config /etc/fob/config.yaml --verify    # exits 1 and names the firs
 | `id`, `time` | A number that grows, and Postgres's clock. A gap between numbers means nothing: a transaction that failed used it up |
 | `action` | `login`, `logout`, `session.show`; `read`, `check`, `list`, `write`, `delete`, `destroy`, `metadata.write`; `shape.read`, `shape.apply`; `password.change`; `user.*` and `session.*` for administration; `key.*`, `audit.read`, `audit.verify` |
 | `result`, `reason` | `ok`; or `denied`, `rejected`, `throttled` or `fault`, and why |
-| `method` | `password`, `github`, `kubernetes`, `admin` for a command where the server runs or its token, `none` without a valid login |
-| `subject` | A username; `acme/app run 812`, the repository and run ID of a GitHub job; `system:serviceaccount:quark:app`, a pod's service account |
+| `method` | `password`, `github`, `kubernetes`, `host`, `admin` for a command where the server runs or its token, `none` without a valid login |
+| `subject` | A username; `acme/app run 812`, the repository and run ID of a GitHub job; `system:serviceaccount:quark:app`, a pod's service account; `web1 key ID` for a Linux host |
 | `role`, `session` | The role, or all of a person's, and the ID of the session, which is not its token |
 | `address` | Where the client connected from. Behind a load balancer this needs `proxy_protocol`, see [server.md](server.md) |
 | `project`, `secret`, `environment`, `version` | What it was about |

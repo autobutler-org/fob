@@ -109,7 +109,7 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 	}
 	report("TLS certificate", checkCertificate(cfg.TLS))
 	for _, name := range slices.Sorted(maps.Keys(cfg.Issuers)) {
-		report("keys of the issuer "+name, workload.Check(ctx, cfg.Issuers[name]))
+		report("keys of the issuer "+name, workload.Check(ctx, name, cfg.Issuers[name]))
 	}
 	roots, err := cfg.LoadRootKeys()
 	keysOK := report("root key file", err)
