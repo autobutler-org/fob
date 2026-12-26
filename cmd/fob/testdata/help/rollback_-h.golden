@@ -1,0 +1,25 @@
+$ fob rollback -h
+exit 0
+--- stdout
+usage: fob rollback [flags] <address>
+
+Write an older version of SECRET/ENV again as the newest one. Without --to, that
+is the one before the current version, or the last one if the secret was
+deleted. Nothing changes at the service the secret is for.
+
+Flags:
+  --project PROJECT
+      the project, when the address does not name one
+  --to N
+      go back to version n
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

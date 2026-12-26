@@ -1,0 +1,27 @@
+$ fob get -h
+exit 0
+--- stdout
+usage: fob get [flags] <address>
+
+Print the current value of SECRET/ENV, or of PROJECT/SECRET/ENV. Add #FIELD for
+one field. A secret whose only field is "value" prints that; one with other
+fields prints them as JSON.
+
+Flags:
+  --json
+      print every field as JSON
+  --project PROJECT
+      the project, when the address does not name one
+  --version N
+      print version n and not the current one
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

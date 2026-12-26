@@ -30,11 +30,22 @@ type SecretVersion struct {
 	CreatedAt   time.Time
 }
 
+type Session struct {
+	ID        string
+	Method    string
+	Identity  string
+	Role      string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	Mac       []byte
+}
+
 type Store struct {
-	Singleton  bool
-	ID         string
-	KekID      string
-	WrappedKek []byte
-	RootID     string
-	CreatedAt  time.Time
+	Singleton         bool
+	ID                string
+	KekID             string
+	WrappedKek        []byte
+	RootID            string
+	CreatedAt         time.Time
+	WrappedSessionKey []byte
 }

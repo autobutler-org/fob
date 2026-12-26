@@ -1,0 +1,173 @@
+// Package server is Fob's HTTP API and the listeners it runs on. Handlers read
+// the request, ask internal/policy whether it is allowed, call internal/store
+// and shape the answer.
+//
+// The secret routes have the shape of Vault's KV v2 API, so its clients can
+// read from Fob. That is a small subset, and nothing else about Vault is
+// promised.
+//
+// A Server keeps no state that another one would need: sessions and secrets
+// are read from Postgres on every request.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/autobutler-org/fob/internal/config"
+	"github.com/autobutler-org/fob/internal/db"
+	"github.com/autobutler-org/fob/internal/hybridtls"
+	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/store"
+	"github.com/autobutler-org/fob/internal/telemetry"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	// requestTimeout is the most time one request may spend on the database.
+	requestTimeout = 10 * time.Second
+	// drainTimeout is how long requests get to finish at shutdown.
+	drainTimeout = 30 * time.Second
+	// flushTimeout is how long telemetry gets to leave at shutdown.
+	flushTimeout = 5 * time.Second
+)
+
+// Server answers the API.
+type Server struct {
+	store     *store.Store
+	pool      *pgxpool.Pool
+	roles     map[string]policy.Role
+	telemetry *telemetry.Telemetry
+	stopping  atomic.Bool
+	health    health
+}
+
+// Run serves the API and the metrics as cfg says until ctx ends, then lets
+// the requests in progress finish. It calls ready with the API's address once
+// it listens.
+func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready func(net.Addr)) (err error) {
+	log := tel.Logger()
+	defer func() {
+		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		defer cancel()
+		_ = tel.Shutdown(flush) // a dead collector must not turn a clean stop into a failure
+	}()
+
+	cert, err := newCertificate(cfg.TLS, log)
+	if err != nil {
+		return err
+	}
+	roots, err := cfg.LoadRootKeys()
+	if err != nil {
+		return err
+	}
+	pool, err := db.OpenFile(ctx, cfg.Database.URLFile, cfg.Database.Pool, tel.PoolTracer())
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	st, err := store.Open(ctx, pool, roots...)
+	if err != nil {
+		return err
+	}
+	if err := tel.Watch(pool); err != nil {
+		return err
+	}
+	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel}
+
+	var listen net.ListenConfig
+	api, err := listen.Listen(ctx, "tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen (set listen in the config to a free address): %w", err)
+	}
+	metrics, err := listen.Listen(ctx, "tcp", cfg.MetricsListen)
+	if err != nil {
+		return errors.Join(fmt.Errorf("listen for metrics (set metrics_listen in the config to a free address): %w", err), api.Close())
+	}
+
+	scrape := http.NewServeMux()
+	scrape.Handle("GET /metrics", tel.Metrics())
+	servers := []*http.Server{newHTTPServer(s.Handler(), log), newHTTPServer(scrape, log)}
+	servers[0].TLSConfig = hybridtls.Config()
+	servers[0].TLSConfig.GetCertificate = cert.get
+
+	failed := make(chan error, len(servers))
+	var running sync.WaitGroup
+	running.Go(func() { failed <- servers[0].ServeTLS(api, "", "") })
+	running.Go(func() { failed <- servers[1].Serve(metrics) })
+	log.Info("serving", "address", api.Addr().String(), "metrics_address", metrics.Addr().String())
+	ready(api.Addr())
+
+	select {
+	case <-ctx.Done():
+		log.Info("stopping")
+	case err = <-failed:
+		err = fmt.Errorf("serve: %w", err)
+	}
+	s.stopping.Store(true)
+	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
+	defer cancel()
+	for _, srv := range servers {
+		err = errors.Join(err, srv.Shutdown(drain))
+	}
+	running.Wait()
+	return err
+}
+
+func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+		ErrorLog:          slog.NewLogLogger(httpErrors{log.Handler()}, slog.LevelWarn),
+	}
+}
+
+// httpErrors replaces what net/http logs with fixed text: a line of its own
+// can quote what a client sent.
+type httpErrors struct{ slog.Handler }
+
+func (h httpErrors) Handle(ctx context.Context, r slog.Record) error {
+	msg := "the HTTP server reported an error"
+	if strings.Contains(r.Message, "TLS handshake error") {
+		msg = "a TLS handshake failed; clients need TLS 1.3 with hybrid post-quantum key exchange"
+	}
+	return h.Handler.Handle(ctx, slog.NewRecord(r.Time, r.Level, msg, r.PC))
+}
+
+// health remembers the answer of one round trip to Postgres, so the probe's
+// callers cannot add load.
+type health struct {
+	mu      sync.Mutex
+	err     error
+	checked time.Time
+}
+
+const (
+	healthAge     = time.Second
+	healthTimeout = 2 * time.Second
+)
+
+func (h *health) check(ctx context.Context, ping func(context.Context) error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if time.Since(h.checked) > healthAge {
+		// Not the caller's own deadline: others will be given this answer.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), healthTimeout)
+		defer cancel()
+		h.err = ping(ctx)
+		h.checked = time.Now()
+	}
+	return h.err
+}

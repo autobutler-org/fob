@@ -1,0 +1,497 @@
+package server
+
+import (
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	spanpb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+// collector is an OTLP receiver.
+type collector struct {
+	*httptest.Server
+	mu      sync.Mutex
+	raw     map[string][]byte // by path, every body one after another
+	spans   []*spanpb.Span
+	metrics map[string]map[string]map[string]bool // name, attribute, values
+	logs    []string
+}
+
+func newCollector(t *testing.T) *collector {
+	t.Helper()
+	c := &collector{raw: map[string][]byte{}, metrics: map[string]map[string]map[string]bool{}}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = c.add(r.URL.Path, body)
+		}
+		if err != nil {
+			t.Errorf("collector: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	t.Cleanup(c.Close)
+	return c
+}
+
+func (c *collector) add(path string, body []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.raw[path] = append(c.raw[path], body...)
+	switch path {
+	case "/v1/traces":
+		var in tracepb.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &in); err != nil {
+			return err
+		}
+		for _, r := range in.GetResourceSpans() {
+			for _, s := range r.GetScopeSpans() {
+				c.spans = append(c.spans, s.GetSpans()...)
+			}
+		}
+	case "/v1/metrics":
+		var in metricspb.ExportMetricsServiceRequest
+		if err := proto.Unmarshal(body, &in); err != nil {
+			return err
+		}
+		for _, r := range in.GetResourceMetrics() {
+			for _, s := range r.GetScopeMetrics() {
+				for _, m := range s.GetMetrics() {
+					c.metric(m.GetName())
+					for _, p := range m.GetSum().GetDataPoints() {
+						c.metric(m.GetName(), p.GetAttributes()...)
+					}
+					for _, p := range m.GetGauge().GetDataPoints() {
+						c.metric(m.GetName(), p.GetAttributes()...)
+					}
+					for _, p := range m.GetHistogram().GetDataPoints() {
+						c.metric(m.GetName(), p.GetAttributes()...)
+					}
+				}
+			}
+		}
+	case "/v1/logs":
+		var in logspb.ExportLogsServiceRequest
+		if err := proto.Unmarshal(body, &in); err != nil {
+			return err
+		}
+		for _, r := range in.GetResourceLogs() {
+			for _, s := range r.GetScopeLogs() {
+				for _, l := range s.GetLogRecords() {
+					c.logs = append(c.logs, l.String())
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *collector) metric(name string, attrs ...*commonpb.KeyValue) {
+	if c.metrics[name] == nil {
+		c.metrics[name] = map[string]map[string]bool{}
+	}
+	for _, a := range attrs {
+		if c.metrics[name][a.GetKey()] == nil {
+			c.metrics[name][a.GetKey()] = map[string]bool{}
+		}
+		value := a.GetValue().GetStringValue()
+		if value == "" {
+			value = strconv.FormatInt(a.GetValue().GetIntValue(), 10)
+		}
+		c.metrics[name][a.GetKey()][value] = true
+	}
+}
+
+// saw reports whether a point of metric had value for attribute.
+func (c *collector) saw(metric, attribute, value string) bool {
+	return c.metrics[metric][attribute][value]
+}
+
+// clearOTel removes what the developer's own shell sets.
+func clearOTel(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "OTEL_") {
+			t.Setenv(name, "")
+		}
+	}
+}
+
+func exportTo(t *testing.T, endpoint string) {
+	t.Helper()
+	clearOTel(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+}
+
+func TestExport(t *testing.T) {
+	c := newCollector(t)
+	exportTo(t, c.URL)
+	site := newSite(t)
+	s := site.start(t)
+	token := site.token(t, "dev")
+	const traceID, parentID = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+	s.want(t, 404, "GET", "/v1/secret/data/"+demoDev, token, "", "traceparent", "00-"+traceID+"-"+parentID+"-01")
+	s.want(t, 403, "GET", "/v1/secret/data/"+demoProd, token, "")
+	s.want(t, 401, "GET", "/v1/secret/data/"+demoProd, "fob_x_y", "")
+	if _, err := site.pool.Exec(t.Context(), `ALTER TABLE secret_versions RENAME TO gone`); err != nil {
+		t.Fatal(err)
+	}
+	s.want(t, 500, "GET", "/v1/secret/data/"+demoDev, token, "")
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	i := slices.IndexFunc(c.spans, func(s *spanpb.Span) bool { return hex.EncodeToString(s.GetParentSpanId()) == parentID })
+	if i < 0 {
+		t.Fatalf("no server span continues the caller's trace; got %d spans", len(c.spans))
+	}
+	if span := c.spans[i]; hex.EncodeToString(span.GetTraceId()) != traceID || span.GetKind() != spanpb.Span_SPAN_KIND_SERVER || span.GetName() != "GET /v1/secret/data/{project}/{secret}/{environment}" {
+		t.Errorf("server span = %v", span)
+	}
+	if !slices.ContainsFunc(c.spans, func(s *spanpb.Span) bool {
+		return hex.EncodeToString(s.GetParentSpanId()) == hex.EncodeToString(c.spans[i].GetSpanId()) && s.GetName() == "ReadSession"
+	}) {
+		t.Error("no span for the query the request made")
+	}
+	if len(c.logs) == 0 {
+		t.Error("no logs arrived")
+	}
+	for _, reason := range []string{"bad_token", "not_allowed"} {
+		if !c.saw("fob.auth.denials", "fob.denial.reason", reason) {
+			t.Errorf("fob.auth.denials has no %s", reason)
+		}
+	}
+	for _, outcome := range []string{"denied", "rejected", "fault"} {
+		if !c.saw("fob.operations", "fob.outcome", outcome) {
+			t.Errorf("fob.operations has no outcome %s", outcome)
+		}
+	}
+	if !c.saw("fob.operations", "error.type", "internal") {
+		t.Error("the store error did not raise a fault")
+	}
+}
+
+func TestDenialsAreNotFaults(t *testing.T) {
+	c := newCollector(t)
+	exportTo(t, c.URL)
+	site := newSite(t)
+	s := site.start(t)
+	s.want(t, 403, "GET", "/v1/secret/data/"+demoProd, site.token(t, "dev"), "")
+	s.want(t, 401, "GET", "/v1/secret/data/"+demoProd, "", "")
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.saw("fob.operations", "fob.outcome", "fault") || len(c.metrics["fob.operations"]["error.type"]) != 0 {
+		t.Errorf("a denial counted as a fault: %v", c.metrics["fob.operations"])
+	}
+}
+
+func TestNoExportByDefault(t *testing.T) {
+	clearOTel(t)
+	// Where the SDK would send by itself.
+	for _, port := range []string{"4317", "4318"} {
+		listener, err := net.Listen("tcp", "127.0.0.1:"+port)
+		if err != nil {
+			t.Logf("port %s is taken, so it is not watched: %v", port, err)
+			continue
+		}
+		t.Cleanup(func() { listener.Close() })
+		go func() {
+			if conn, err := listener.Accept(); err == nil {
+				conn.Close()
+				t.Errorf("something connected to port %s", port)
+			}
+		}()
+	}
+	site := newSite(t)
+	s := site.start(t)
+	s.want(t, 404, "GET", "/v1/secret/data/"+demoDev, site.token(t, "dev"), "")
+	rec := httptest.NewRecorder()
+	s.metrics.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/metrics", nil))
+	for _, want := range []string{"fob_operations_total{", "http_server_request_duration_seconds_bucket{", "fob_ready_ratio", "go_goroutine_count"} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("/metrics has no %s", want)
+		}
+	}
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	log := s.log.String()
+	if !strings.Contains(log, `"route":"/v1/secret/data/{project}/{secret}/{environment}"`) || !strings.Contains(log, `"trace_id"`) {
+		t.Errorf("no JSON log line for the request:\n%s", log)
+	}
+	if strings.Contains(log, `"WARN"`) || strings.Contains(log, `"ERROR"`) {
+		t.Errorf("a warning with nothing wrong:\n%s", log)
+	}
+}
+
+func TestDeadCollector(t *testing.T) {
+	// It accepts connections and never answers.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	exportTo(t, "http://"+listener.Addr().String())
+	t.Setenv("OTEL_BSP_SCHEDULE_DELAY", "10")
+	t.Setenv("OTEL_BSP_MAX_QUEUE_SIZE", "4")
+	t.Setenv("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "2")
+	site := newSite(t)
+	s := site.start(t)
+	token := site.token(t, "dev")
+	s.want(t, 200, "POST", "/v1/secret/data/"+demoDev, token, `{"data":{"value":"x"}}`)
+	for range 100 {
+		start := time.Now()
+		s.want(t, 200, "GET", "/v1/secret/data/"+demoDev, token, "")
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("a read took %s", took)
+		}
+	}
+	start := time.Now()
+	if err := s.stop(); err != nil {
+		t.Errorf("a dead collector made the stop fail: %v", err)
+	}
+	if took := time.Since(start); took > flushTimeout+3*time.Second {
+		t.Errorf("the stop took %s", took)
+	}
+}
+
+// catalog reads the metric table of docs/observability.md.
+func catalog(t *testing.T) map[string][]string {
+	t.Helper()
+	raw, err := os.ReadFile("../../docs/observability.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := regexp.MustCompile("`([^`]+)`")
+	metrics := map[string][]string{}
+	for line := range strings.Lines(string(raw)) {
+		cells := strings.Split(line, "|")
+		if len(cells) != 7 {
+			continue
+		}
+		if name := quoted.FindStringSubmatch(cells[1]); name != nil {
+			metrics[name[1]] = []string{}
+			for _, a := range quoted.FindAllStringSubmatch(cells[4], -1) {
+				metrics[name[1]] = append(metrics[name[1]], a[1])
+			}
+		}
+	}
+	if len(metrics) < 10 {
+		t.Fatalf("the catalog has only %d metrics; did its table change shape?", len(metrics))
+	}
+	return metrics
+}
+
+func (c *collector) assertInCatalog(t *testing.T) {
+	t.Helper()
+	known := catalog(t)
+	for name, attrs := range c.metrics {
+		listed, ok := known[name]
+		if !ok {
+			t.Errorf("%s is exported but is not in docs/observability.md", name)
+			continue
+		}
+		for attr := range attrs {
+			if !slices.Contains(listed, attr) {
+				t.Errorf("%s has the attribute %s, which docs/observability.md does not list", name, attr)
+			}
+		}
+	}
+	// Any request makes these, so a missing one is a broken instrument.
+	for name := range known {
+		if c.metrics[name] == nil && name != "db.client.connection.timeouts" && name != "go.memory.limit" {
+			t.Errorf("%s is in docs/observability.md but was not exported", name)
+		}
+	}
+}
+
+func TestRandomRoutesStayBounded(t *testing.T) {
+	c := newCollector(t)
+	exportTo(t, c.URL)
+	s := newSite(t).start(t)
+	for i := range 1000 {
+		s.want(t, 404, "GET", fmt.Sprintf("/random-%d/%d", i, i), "", "")
+	}
+	s.want(t, 404, "BREW", "/pot", "", "")
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if got := c.metrics["http.server.request.duration"]["http.route"]; len(got) != 1 || !got["other"] {
+		t.Errorf("routes = %v, want only other", got)
+	}
+	if !c.saw("http.server.request.duration", "http.request.method", "_OTHER") {
+		t.Error("a made-up method is not _OTHER")
+	}
+}
+
+// TestCanaries sends unique markers through every route, in success and in
+// failure, and looks for them in everything the server emits. A new route has
+// to join it, or it fails.
+func TestCanaries(t *testing.T) {
+	c := newCollector(t)
+	exportTo(t, c.URL)
+	site := newSite(t)
+	gate, through := newGate(t, site.databaseURL)
+	parsed, err := url.Parse(through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("application_name", "canary-database-url")
+	parsed.RawQuery = query.Encode()
+	site.useDatabase(t, parsed.String())
+	site.cfg.Roles["canary-role"] = site.cfg.Roles["admin"]
+	s := site.start(t)
+
+	issue := func(role string) string {
+		token, _, err := site.store.NewSession(t.Context(), "admin", "canary-identity", role, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(token.Reveal())
+	}
+	token, denied, ended := issue("canary-role"), issue("check"), issue("dev")
+	s.want(t, 204, "POST", "/v1/auth/token/revoke-self", ended, "")
+	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjYW5hcnktand0In0.Y2FuYXJ5LXNpZ25hdHVyZQ"
+	markers := []string{
+		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-identity", "canary-role",
+		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", token, denied, ended, jwt,
+	}
+
+	// route patterns, the way the mux matches them, seen so far
+	seen := map[string]bool{}
+	var failures strings.Builder
+	fill := strings.NewReplacer("{project}", "canary-project", "{secret}", "canary-secret", "{environment}", "dev")
+	send := func(pattern, auth, body string) reply {
+		method, path, _ := strings.Cut(pattern, " ")
+		seen[pattern] = true
+		got := s.call(t, method, fill.Replace(path)+"?canary-query=canary-query", auth, body,
+			"baggage", "k=canary-baggage", "tracestate", "k=canary-state", "User-Agent", "canary-agent",
+			"traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+		if got.status >= 400 {
+			fmt.Fprintf(&failures, "%v\n%s\n", got.header, got.body)
+		}
+		return got
+	}
+	good := `{"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"}}`
+	everyRoute := func(auth, body string) {
+		for _, r := range routes() {
+			if !strings.Contains(r.pattern, "revoke-self") || auth != token {
+				send(r.pattern, auth, body)
+			}
+		}
+	}
+	send("POST /v1/secret/data/{project}/{secret}/{environment}", token, good)
+	everyRoute(token, good)
+	everyRoute(token, `{"data":{"canary field":"canary-value"},"custom_metadata":{"canary key":"canary-metadata"}}`)
+	everyRoute(token, `canary-value`)
+	for _, auth := range []string{denied, ended, jwt, "canary-value", ""} {
+		everyRoute(auth, good)
+	}
+	s.call(t, "GET", "/canary-path/canary-secret", token, "")
+	s.call(t, "GET", "/v1/secret/data/canary-project/canary-secret/canary-path", token, "")
+
+	send("POST /v1/secret/data/{project}/{secret}/{environment}", token, good)
+	for _, sql := range []string{
+		`UPDATE secret_versions SET fields = '\x00' WHERE state = 'current'`,
+		`ALTER TABLE secrets RENAME TO gone`,
+		`ALTER TABLE sessions RENAME TO gone_too`,
+	} {
+		if _, err := site.pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+		everyRoute(token, good)
+	}
+	gate.set(true)
+	everyRoute(token, good)
+	send("GET /v1/fob/health", "", "")
+	if err := s.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, r := range routes() {
+		if !seen[r.pattern] {
+			t.Errorf("%s did not take part", r.pattern)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.assertInCatalog(t)
+	places := map[string]string{"the JSON log": s.log.String(), "an error answer": failures.String()}
+	for path, raw := range c.raw {
+		places["the export to "+path] = string(raw)
+	}
+	for _, signal := range []string{"/v1/traces", "/v1/metrics", "/v1/logs"} {
+		if len(c.raw[signal]) == 0 {
+			t.Errorf("nothing arrived at %s, so this test proves nothing about it", signal)
+		}
+	}
+	assertNoMarkers(t, places, markers)
+}
+
+func assertNoMarkers(t *testing.T, places map[string]string, markers []string) {
+	t.Helper()
+	for place, content := range places {
+		for _, m := range markers {
+			for encoding, form := range encodings(m) {
+				if strings.Contains(content, form) {
+					t.Errorf("%s contains the marker %.20s, %s", place, m, encoding)
+				}
+			}
+		}
+	}
+}
+
+func encodings(m string) map[string]string {
+	escaped := new(strings.Builder)
+	for _, b := range []byte(m) {
+		fmt.Fprintf(escaped, "%%%02X", b)
+	}
+	forms := map[string]string{"plain": m, "in hex": hex.EncodeToString([]byte(m)), "in upper-case hex": strings.ToUpper(hex.EncodeToString([]byte(m))), "URL-encoded": escaped.String(), "query-escaped": url.QueryEscape(m)}
+	// Inside a longer text, base64 depends on where the marker starts. The
+	// characters shared with its neighbors are left out.
+	for shift := range 3 {
+		for name, enc := range map[string]*base64.Encoding{"base64": base64.RawStdEncoding, "base64url": base64.RawURLEncoding} {
+			text := enc.EncodeToString(append(make([]byte, shift), m...))
+			forms[fmt.Sprintf("in %s at offset %d", name, shift)] = text[(shift*8+5)/6 : len(text)-1]
+		}
+	}
+	return forms
+}
+
+func TestEncodings(t *testing.T) {
+	forms := encodings("canary-value")
+	for _, text := range []string{"canary-value", "x canary-value y", "xy canary-value"} {
+		coded := base64.StdEncoding.EncodeToString([]byte(text))
+		if !slices.ContainsFunc([]int{0, 1, 2}, func(i int) bool { return strings.Contains(coded, forms[fmt.Sprintf("in base64 at offset %d", i)]) }) {
+			t.Errorf("the canary test would miss %q in base64", text)
+		}
+	}
+}

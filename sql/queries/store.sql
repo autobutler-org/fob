@@ -1,5 +1,5 @@
 -- name: InitStore :execrows
-INSERT INTO store (id, kek_id, wrapped_kek, root_id) VALUES (@id, @kek_id, @wrapped_kek, @root_id)
+INSERT INTO store (id, kek_id, wrapped_kek, root_id, wrapped_session_key) VALUES (@id, @kek_id, @wrapped_kek, @root_id, @wrapped_session_key)
 ON CONFLICT DO NOTHING;
 
 -- name: ReadStore :one
@@ -30,7 +30,7 @@ FOR UPDATE;
 UPDATE secrets SET latest_version = @latest_version
 WHERE project = @project AND secret = @secret AND environment = @environment;
 
--- name: DemoteCurrent :exec
+-- name: DemoteCurrent :execrows
 UPDATE secret_versions SET state = 'previous'
 WHERE project = @project AND secret = @secret AND environment = @environment AND state = 'current';
 
@@ -57,7 +57,7 @@ FROM store, secrets s
 WHERE s.project = @project AND s.secret = @secret AND s.environment = @environment;
 
 -- name: ListWrappedKeys :many
-SELECT project, secret, environment, version, kek_id, wrapped_key FROM secret_versions;
+SELECT project, secret, environment, version, kek_id, wrapped_key FROM secret_versions WHERE state <> 'destroyed';
 
 -- name: RewrapKey :batchexec
 UPDATE secret_versions SET kek_id = @kek_id, wrapped_key = @wrapped_key
@@ -68,4 +68,38 @@ SELECT project, secret, environment, metadata, metadata_revision FROM secrets WH
 
 -- name: ReencryptMetadata :batchexec
 UPDATE secrets SET metadata = @metadata
+WHERE project = @project AND secret = @secret AND environment = @environment;
+
+-- name: SkipVersion :exec
+-- Uses up a version number for a removal, so that a write checked against the
+-- number before it conflicts.
+UPDATE secrets SET latest_version = latest_version + 1
+WHERE project = @project AND secret = @secret AND environment = @environment;
+
+-- name: SetSessionKey :exec
+UPDATE store SET wrapped_session_key = @wrapped_session_key;
+
+-- name: ListVersions :many
+-- latest_version comes from the same snapshot, so a write that is checked
+-- against it cannot miss a removal that this list does not show.
+SELECT v.version, v.state, v.created_at, s.latest_version
+FROM secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE s.project = @project AND s.secret = @secret AND s.environment = @environment
+ORDER BY v.version;
+
+-- name: ListSecrets :many
+SELECT s.secret, s.environment FROM secrets s
+WHERE s.project = @project
+  AND EXISTS (SELECT FROM secret_versions v WHERE v.project = s.project AND v.secret = s.secret
+              AND v.environment = s.environment AND v.state = 'current')
+ORDER BY s.secret, s.environment;
+
+-- name: DestroyVersions :execrows
+-- What is left says only that the versions existed, so their numbers are never
+-- used again.
+UPDATE secret_versions SET state = 'destroyed', wrapped_key = '', fields = ''
+WHERE project = @project AND secret = @secret AND environment = @environment AND state <> 'destroyed';
+
+-- name: DestroyMetadata :exec
+UPDATE secrets SET metadata = NULL, metadata_revision = metadata_revision + 1
 WHERE project = @project AND secret = @secret AND environment = @environment;

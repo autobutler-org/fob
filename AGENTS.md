@@ -14,12 +14,19 @@ cmd/fob/            the binary: the command table (commands.go) that dispatch an
 internal/           business logic, one package per concern; no package needs HTTP or CLI context
 internal/redact/    the type that carries secret values, tokens and keys, and never prints them
 internal/envelope/  AES-256-GCM sealing bound to a place, and root key files; no SQL
+internal/config/    the server's config file: strict YAML, no secrets in it
+internal/policy/    what a role may do; no SQL, no HTTP
+internal/hybridtls/ the one TLS configuration, for both ends; tlstest/ writes certificates for tests
+internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
+internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
+internal/client/    the CLI's side of the API; no telemetry
 internal/db/        pgx pool, embedded numbered migrations (migrations/), sqlc output (generated); no rules, no plaintext
 internal/db/dbtest/ a Postgres schema per test, and pools that stand in for servers
-internal/store/     encrypted secret versions and metadata, compare-and-set, and changing the KEK and root key
+internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, and changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
-docs/               keys.md (the key hierarchy and how to change keys); design.md points to the design
+docs/               keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
+                    metric, checked by a test); design.md points to the design
 .github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, make check, govulncheck), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
 ```
@@ -54,6 +61,12 @@ must not break it: add first, remove in a later release.
 - Never print, log or put in an error a secret value, token or key.
 - `fob` never takes a secret value as a command argument. It would land in shell history.
 - Cryptography comes from the Go standard library. Do not write primitives.
+
+- Telemetry and API errors never carry a secret's name, field, project, environment or identity, or an error's text. The
+  API answers errors with fixed text from `internal/server/respond.go`.
+- A new route goes into `routes()` in `internal/server/api.go`. `TestCanaries` then drives it; give it a marker for every
+  new input.
+- A caller who may not see a secret gets the same answer whether or not it exists.
 
 ## Go conventions
 

@@ -1,0 +1,19 @@
+$ fob whoami -h
+exit 0
+--- stdout
+usage: fob whoami [flags]
+
+Show who the server says you are, your role, and when the session ends.
+
+Flags:
+  --json
+      print JSON
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

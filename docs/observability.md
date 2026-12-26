@@ -1,0 +1,68 @@
+# Observability
+
+`fob serve` sends OpenTelemetry traces, metrics and logs, set up only with the standard `OTEL_*` variables:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
+```
+
+- A signal is exported only when an endpoint or an exporter is set for it. Without one nothing is sent and nothing
+  warns about it.
+- JSON logs always go to standard output, and Prometheus metrics are always at `/metrics` on `metrics_listen`. In that
+  format, dots become underscores and the unit is added to the name.
+- A slow or dead collector does not delay requests. Data is dropped when the queue is full.
+- A caller's `traceparent` is continued. Baggage and `tracestate` are ignored.
+- The CLI sends nothing, even when these variables are set.
+
+No secret value, secret name, field, project, environment, user or URL is ever in a trace, metric or log.
+
+## Metrics
+
+A test fails when the server exports a metric or an attribute that is not in this table.
+
+| Metric | Type | Unit | Attributes | Meaning |
+| --- | --- | --- | --- | --- |
+| `http.server.request.duration` | histogram | s | `http.request.method`, `http.route`, `http.response.status_code`, `url.scheme`, `error.type` | Time to answer a request. The route is a template, or `other` |
+| `http.server.active_requests` | up-down counter | {request} | `http.request.method`, `url.scheme` | Requests in progress |
+| `fob.operation.duration` | histogram | s | `fob.operation`, `fob.outcome` | Time an operation takes |
+| `fob.operations` | counter | {operation} | `fob.operation`, `fob.auth.method`, `fob.outcome`, `error.type` | Operations by how they ended |
+| `fob.auth.denials` | counter | {denial} | `fob.auth.method`, `fob.denial.reason` | Requests refused for want of a login or a grant |
+| `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
+| `db.client.operation.duration` | histogram | s | `db.system.name`, `db.operation.name`, `error.type` | Time of one query, by its fixed name |
+| `db.client.connection.count` | up-down counter | {connection} | `db.client.connection.pool.name`, `db.client.connection.state` | Database connections |
+| `db.client.connection.max` | up-down counter | {connection} | `db.client.connection.pool.name` | The most connections one server opens |
+| `db.client.connection.pending_requests` | up-down counter | {request} | `db.client.connection.pool.name` | Requests waiting for a connection |
+| `db.client.connection.wait_time` | histogram | s | `db.client.connection.pool.name` | Time spent getting a connection |
+| `db.client.connection.timeouts` | counter | {timeout} | `db.client.connection.pool.name` | Requests that gave up waiting for a connection |
+| `go.memory.used` | up-down counter | By | `go.memory.type` | Memory used by the Go runtime |
+| `go.memory.limit` | up-down counter | By | none | Go's memory limit, if one is set |
+| `go.memory.allocated` | counter | By | none | Memory allocated to the heap |
+| `go.memory.allocations` | counter | {allocation} | none | Allocations to the heap |
+| `go.memory.gc.goal` | up-down counter | By | none | Heap size that ends the next collection |
+| `go.goroutine.count` | up-down counter | {goroutine} | none | Goroutines |
+| `go.processor.limit` | up-down counter | {thread} | none | Threads that can run Go code at once |
+| `go.config.gogc` | up-down counter | % | none | The GOGC setting |
+
+| Attribute | Values |
+| --- | --- |
+| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session` |
+| `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
+| `fob.auth.method` | `none`, `admin` |
+| `fob.denial.reason` | `no_token`, `bad_token`, `not_allowed` |
+| `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
+
+## Alerts
+
+Only `fault` counts against availability, so bad requests cannot use up an error budget. A dead server reports nothing:
+probe `/v1/fob/health` from outside as well.
+
+A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying
+above zero means the pool is full.
+
+## Health endpoints
+
+| Path | Answers 200 when |
+| --- | --- |
+| `/healthz` | The process runs |
+| `/readyz` | The server is not stopping. It does not look at Postgres: every server would leave the load balancer at once |
+| `/v1/fob/health` | Postgres answered within the last second or so |

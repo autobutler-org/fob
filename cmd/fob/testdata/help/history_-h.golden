@@ -1,0 +1,23 @@
+$ fob history -h
+exit 0
+--- stdout
+usage: fob history [flags] <address>
+
+List every version of SECRET/ENV, newest first. No value is shown.
+
+Flags:
+  --json
+      print JSON
+  --project PROJECT
+      the project, when the address does not name one
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

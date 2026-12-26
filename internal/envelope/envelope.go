@@ -10,7 +10,9 @@ package envelope
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,6 +39,8 @@ const (
 	PurposeDataKey  Purpose = "data-key"
 	PurposeFields   Purpose = "fields"
 	PurposeMetadata Purpose = "metadata"
+
+	PurposeSessionKey Purpose = "session-key"
 )
 
 // Binding is the place a ciphertext belongs. It is authenticated with the
@@ -57,11 +61,25 @@ type Binding struct {
 // encode is injective: every string is length-prefixed and the order is fixed.
 func (b Binding) encode() []byte {
 	var out []byte
-	for _, s := range []string{format, b.StoreID, string(b.Purpose), b.Project, b.Secret, b.Environment, b.WrappingKeyID} {
+	out = appendParts(out, format, b.StoreID, string(b.Purpose), b.Project, b.Secret, b.Environment, b.WrappingKeyID)
+	return binary.BigEndian.AppendUint64(out, uint64(b.Version))
+}
+
+func appendParts(out []byte, parts ...string) []byte {
+	for _, s := range parts {
 		out = binary.BigEndian.AppendUint32(out, uint32(len(s)))
 		out = append(out, s...)
 	}
-	return binary.BigEndian.AppendUint64(out, uint64(b.Version))
+	return out
+}
+
+// MAC returns the HMAC-SHA-256 of parts under key. The parts are
+// length-prefixed, so no two lists of parts share one. The first part must say
+// what the MAC is for. Compare MACs with hmac.Equal.
+func MAC(key redact.Value, parts ...string) []byte {
+	mac := hmac.New(sha256.New, key.Reveal())
+	mac.Write(appendParts([]byte(format), parts...))
+	return mac.Sum(nil)
 }
 
 // NewKey returns a random key.

@@ -9,11 +9,23 @@ Usage:
   fob [-h | --help]
 
 Commands:
-  keys init    Create the store, and its root key if there is none yet.
-  keys reroot  Put the store under a new root key.
-  keys rotate  Replace the key-encryption key and rewrap everything under it.
-  migrate      Create or update the database schema.
-  version      Print the version stamped into this binary.
+  get                   Print a secret's value.
+  set                   Write a new version of a secret.
+  ls                    List the secrets in a project.
+  history               List a secret's versions, without values.
+  rollback              Make an older version current again.
+  meta                  Show or change a secret's metadata.
+  rm                    Delete a secret's value.
+  whoami                Show the login in use.
+  doctor                Check the setup and say how to fix it.
+  serve                 Run the server.
+  admin token           Issue a session without logging in, from where the server runs.
+  keys init             Create the store, and its root key if there is none yet.
+  keys reroot           Put the store under a new root key.
+  keys rotate           Replace the key-encryption key and rewrap everything under it.
+  keys new-session-key  End every session and replace the key that authenticates them.
+  migrate               Create or update the database schema.
+  version               Print the version stamped into this binary.
 
 Run 'fob <command> --help' for a command's usage.
 --- stderr

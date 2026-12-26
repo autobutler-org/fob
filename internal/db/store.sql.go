@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const demoteCurrent = `-- name: DemoteCurrent :exec
+const demoteCurrent = `-- name: DemoteCurrent :execrows
 UPDATE secret_versions SET state = 'previous'
 WHERE project = $1 AND secret = $2 AND environment = $3 AND state = 'current'
 `
@@ -21,9 +21,49 @@ type DemoteCurrentParams struct {
 	Environment string
 }
 
-func (q *Queries) DemoteCurrent(ctx context.Context, arg DemoteCurrentParams) error {
-	_, err := q.db.Exec(ctx, demoteCurrent, arg.Project, arg.Secret, arg.Environment)
+func (q *Queries) DemoteCurrent(ctx context.Context, arg DemoteCurrentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, demoteCurrent, arg.Project, arg.Secret, arg.Environment)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const destroyMetadata = `-- name: DestroyMetadata :exec
+UPDATE secrets SET metadata = NULL, metadata_revision = metadata_revision + 1
+WHERE project = $1 AND secret = $2 AND environment = $3
+`
+
+type DestroyMetadataParams struct {
+	Project     string
+	Secret      string
+	Environment string
+}
+
+func (q *Queries) DestroyMetadata(ctx context.Context, arg DestroyMetadataParams) error {
+	_, err := q.db.Exec(ctx, destroyMetadata, arg.Project, arg.Secret, arg.Environment)
 	return err
+}
+
+const destroyVersions = `-- name: DestroyVersions :execrows
+UPDATE secret_versions SET state = 'destroyed', wrapped_key = '', fields = ''
+WHERE project = $1 AND secret = $2 AND environment = $3 AND state <> 'destroyed'
+`
+
+type DestroyVersionsParams struct {
+	Project     string
+	Secret      string
+	Environment string
+}
+
+// What is left says only that the versions existed, so their numbers are never
+// used again.
+func (q *Queries) DestroyVersions(ctx context.Context, arg DestroyVersionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, destroyVersions, arg.Project, arg.Secret, arg.Environment)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const ensureSecret = `-- name: EnsureSecret :exec
@@ -43,15 +83,16 @@ func (q *Queries) EnsureSecret(ctx context.Context, arg EnsureSecretParams) erro
 }
 
 const initStore = `-- name: InitStore :execrows
-INSERT INTO store (id, kek_id, wrapped_kek, root_id) VALUES ($1, $2, $3, $4)
+INSERT INTO store (id, kek_id, wrapped_kek, root_id, wrapped_session_key) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT DO NOTHING
 `
 
 type InitStoreParams struct {
-	ID         string
-	KekID      string
-	WrappedKek []byte
-	RootID     string
+	ID                string
+	KekID             string
+	WrappedKek        []byte
+	RootID            string
+	WrappedSessionKey []byte
 }
 
 func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, error) {
@@ -60,6 +101,7 @@ func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, er
 		arg.KekID,
 		arg.WrappedKek,
 		arg.RootID,
+		arg.WrappedSessionKey,
 	)
 	if err != nil {
 		return 0, err
@@ -136,8 +178,88 @@ func (q *Queries) ListMetadata(ctx context.Context) ([]ListMetadataRow, error) {
 	return items, nil
 }
 
+const listSecrets = `-- name: ListSecrets :many
+SELECT s.secret, s.environment FROM secrets s
+WHERE s.project = $1
+  AND EXISTS (SELECT FROM secret_versions v WHERE v.project = s.project AND v.secret = s.secret
+              AND v.environment = s.environment AND v.state = 'current')
+ORDER BY s.secret, s.environment
+`
+
+type ListSecretsRow struct {
+	Secret      string
+	Environment string
+}
+
+func (q *Queries) ListSecrets(ctx context.Context, project string) ([]ListSecretsRow, error) {
+	rows, err := q.db.Query(ctx, listSecrets, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSecretsRow{}
+	for rows.Next() {
+		var i ListSecretsRow
+		if err := rows.Scan(&i.Secret, &i.Environment); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVersions = `-- name: ListVersions :many
+SELECT v.version, v.state, v.created_at, s.latest_version
+FROM secret_versions v JOIN secrets s USING (project, secret, environment)
+WHERE s.project = $1 AND s.secret = $2 AND s.environment = $3
+ORDER BY v.version
+`
+
+type ListVersionsParams struct {
+	Project     string
+	Secret      string
+	Environment string
+}
+
+type ListVersionsRow struct {
+	Version       int64
+	State         string
+	CreatedAt     time.Time
+	LatestVersion int64
+}
+
+// latest_version comes from the same snapshot, so a write that is checked
+// against it cannot miss a removal that this list does not show.
+func (q *Queries) ListVersions(ctx context.Context, arg ListVersionsParams) ([]ListVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listVersions, arg.Project, arg.Secret, arg.Environment)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListVersionsRow{}
+	for rows.Next() {
+		var i ListVersionsRow
+		if err := rows.Scan(
+			&i.Version,
+			&i.State,
+			&i.CreatedAt,
+			&i.LatestVersion,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWrappedKeys = `-- name: ListWrappedKeys :many
-SELECT project, secret, environment, version, kek_id, wrapped_key FROM secret_versions
+SELECT project, secret, environment, version, kek_id, wrapped_key FROM secret_versions WHERE state <> 'destroyed'
 `
 
 type ListWrappedKeysRow struct {
@@ -201,7 +323,7 @@ func (q *Queries) LockSecret(ctx context.Context, arg LockSecretParams) (LockSec
 }
 
 const lockStoreForKeyChange = `-- name: LockStoreForKeyChange :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at FROM store FOR UPDATE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store FOR UPDATE
 `
 
 func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
@@ -214,12 +336,13 @@ func (q *Queries) LockStoreForKeyChange(ctx context.Context) (Store, error) {
 		&i.WrappedKek,
 		&i.RootID,
 		&i.CreatedAt,
+		&i.WrappedSessionKey,
 	)
 	return i, err
 }
 
 const lockStoreForWrite = `-- name: LockStoreForWrite :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at FROM store FOR SHARE
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store FOR SHARE
 `
 
 // Held until the write commits, so no key change can happen in between. A write
@@ -235,12 +358,13 @@ func (q *Queries) LockStoreForWrite(ctx context.Context) (Store, error) {
 		&i.WrappedKek,
 		&i.RootID,
 		&i.CreatedAt,
+		&i.WrappedSessionKey,
 	)
 	return i, err
 }
 
 const readMetadata = `-- name: ReadMetadata :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, s.metadata, s.metadata_revision
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, s.metadata, s.metadata_revision
 FROM store, secrets s
 WHERE s.project = $1 AND s.secret = $2 AND s.environment = $3
 `
@@ -267,6 +391,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 		&i.Store.WrappedKek,
 		&i.Store.RootID,
 		&i.Store.CreatedAt,
+		&i.Store.WrappedSessionKey,
 		&i.Metadata,
 		&i.MetadataRevision,
 	)
@@ -274,7 +399,7 @@ func (q *Queries) ReadMetadata(ctx context.Context, arg ReadMetadataParams) (Rea
 }
 
 const readStore = `-- name: ReadStore :one
-SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at FROM store
+SELECT singleton, id, kek_id, wrapped_kek, root_id, created_at, wrapped_session_key FROM store
 `
 
 func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
@@ -287,12 +412,13 @@ func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
 		&i.WrappedKek,
 		&i.RootID,
 		&i.CreatedAt,
+		&i.WrappedSessionKey,
 	)
 	return i, err
 }
 
 const readVersion = `-- name: ReadVersion :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at
 FROM store, secret_versions v
 WHERE v.project = $1 AND v.secret = $2 AND v.environment = $3
   AND CASE WHEN $4::bigint = 0 THEN v.state = 'current' ELSE v.version = $4::bigint END
@@ -327,6 +453,7 @@ func (q *Queries) ReadVersion(ctx context.Context, arg ReadVersionParams) (ReadV
 		&i.Store.WrappedKek,
 		&i.Store.RootID,
 		&i.Store.CreatedAt,
+		&i.Store.WrappedSessionKey,
 		&i.SecretVersion.Project,
 		&i.SecretVersion.Secret,
 		&i.SecretVersion.Environment,
@@ -398,5 +525,32 @@ func (q *Queries) SetMetadata(ctx context.Context, arg SetMetadataParams) error 
 		arg.Secret,
 		arg.Environment,
 	)
+	return err
+}
+
+const setSessionKey = `-- name: SetSessionKey :exec
+UPDATE store SET wrapped_session_key = $1
+`
+
+func (q *Queries) SetSessionKey(ctx context.Context, wrappedSessionKey []byte) error {
+	_, err := q.db.Exec(ctx, setSessionKey, wrappedSessionKey)
+	return err
+}
+
+const skipVersion = `-- name: SkipVersion :exec
+UPDATE secrets SET latest_version = latest_version + 1
+WHERE project = $1 AND secret = $2 AND environment = $3
+`
+
+type SkipVersionParams struct {
+	Project     string
+	Secret      string
+	Environment string
+}
+
+// Uses up a version number for a removal, so that a write checked against the
+// number before it conflicts.
+func (q *Queries) SkipVersion(ctx context.Context, arg SkipVersionParams) error {
+	_, err := q.db.Exec(ctx, skipVersion, arg.Project, arg.Secret, arg.Environment)
 	return err
 }

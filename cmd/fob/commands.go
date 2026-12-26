@@ -18,12 +18,16 @@ type command struct {
 	name string
 	// args names the positional arguments in the synopsis, such as "<id>".
 	// Each word is one required argument, or an optional one in brackets,
-	// such as "[<url>]", after the required ones.
+	// such as "[<url>]", after the required ones. An optional last one that
+	// ends in "...]" takes any number.
 	args string
 	// summary is the one line in the command list.
 	summary string
 	// about is the text under the synopsis.
 	about string
+	// secretInput marks a command that reads a secret. An extra argument is
+	// likely to be one, so it is refused without being shown.
+	secretInput bool
 	// env is the help's Environment section.
 	env string
 	// setup defines the command's flags on fs and returns what runs it.
@@ -43,9 +47,21 @@ type streams struct {
 // commands is the command table, in the order help lists it.
 func commands() []command {
 	return []command{
+		getCommand(),
+		setCommand(),
+		lsCommand(),
+		historyCommand(),
+		rollbackCommand(),
+		metaCommand(),
+		rmCommand(),
+		whoamiCommand(),
+		doctorCommand(),
+		serveCommand(),
+		adminTokenCommand(),
 		keysInitCommand(),
 		keysRerootCommand(),
 		keysRotateCommand(),
+		keysNewSessionKeyCommand(),
 		migrateCommand(),
 		versionCommand(),
 	}
@@ -167,8 +183,11 @@ func (c command) run(ctx context.Context, args []string, s streams) int {
 	for required > 0 && strings.HasPrefix(want[required-1], "[") {
 		required--
 	}
+	many := len(want) > 0 && strings.HasSuffix(want[len(want)-1], "...]")
 	switch {
-	case len(positional) > len(want):
+	case len(positional) > len(want) && c.secretInput:
+		return c.usageError(s, "it takes no value as an argument, because that stays in your shell history: run it without one and type the value, or pipe it in. If the argument was a real secret, replace it")
+	case len(positional) > len(want) && !many:
 		return c.usageError(s, fmt.Sprintf("unexpected argument %q", positional[len(want)]))
 	case len(positional) < required:
 		return c.usageError(s, "missing "+strings.Join(want[len(positional):required], " "))
