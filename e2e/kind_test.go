@@ -191,6 +191,7 @@ listen: ":8443"
 tls: {cert: /etc/fob/tls.crt, key: /etc/fob/tls.key}
 database: {url_file: /etc/fob/database-url}
 root_keys: [/run/fob/root.key]
+development: true
 issuers:
   cluster: {kubernetes: in-cluster, audience: "`+audience+`"}
   web1: {host_key: "`+hostKey+`", audience: "`+audience+`"}
