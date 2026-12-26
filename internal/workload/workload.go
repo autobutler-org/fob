@@ -1,5 +1,6 @@
 // Package workload logs in GitHub Actions jobs and Kubernetes pods with the
-// tokens their platform signs for them. It checks a token with its issuer's
+// tokens their platform signs for them, and Linux hosts with ones they sign
+// themselves. It checks a token with its issuer's
 // keys, then the claims a role asks for. Which roles there are is in
 // internal/config, and sessions and the counts of failed logins are in
 // internal/store.
@@ -19,6 +20,7 @@ import (
 
 	"github.com/autobutler-org/fob/internal/account"
 	"github.com/autobutler-org/fob/internal/config"
+	"github.com/autobutler-org/fob/internal/hostkey"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/store"
@@ -46,9 +48,15 @@ var (
 	ErrUnavailable = errors.New("the issuer's keys are not available")
 )
 
-// algorithms are the signatures accepted. "none" and the ones that use a
-// shared secret are not among them.
-var algorithms = []jose.SignatureAlgorithm{jose.RS256, jose.ES256}
+// clockSkew is how far ahead a host's clock may be.
+const clockSkew = time.Minute
+
+// The signatures accepted from OIDC issuers and from hosts. "none" and the ones
+// that use a shared secret are not among them.
+var (
+	algorithms     = []jose.SignatureAlgorithm{jose.RS256, jose.ES256}
+	hostAlgorithms = []jose.SignatureAlgorithm{jose.EdDSA}
+)
 
 // Observe is told of each request for an issuer's keys: the issuer's kind, how
 // long it took, and whether it worked.
@@ -67,7 +75,7 @@ type Service struct {
 func New(cfg config.Config, st *store.Store, transport http.RoundTripper, observe Observe) (*Service, error) {
 	s := &Service{store: st, roles: cfg.Roles, issuers: make(map[string]*issuer, len(cfg.Issuers))}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Issuers)) {
-		i := newIssuer(cfg.Issuers[name], transport, observe)
+		i := newIssuer(name, cfg.Issuers[name], transport, observe)
 		if i.KeysFile != "" {
 			if err := i.Check(context.Background()); err != nil {
 				return nil, fmt.Errorf("issuers: %s: %w", name, err)
@@ -78,9 +86,10 @@ func New(cfg config.Config, st *store.Store, transport http.RoundTripper, observ
 	return s, nil
 }
 
-// Check fetches the keys of one issuer and says what is wrong if it cannot.
-func Check(ctx context.Context, cfg config.Issuer) error {
-	return newIssuer(cfg, nil, func(context.Context, string, time.Duration, bool) {}).Check(ctx)
+// Check fetches the keys of the issuer called name and says what is wrong if it
+// cannot.
+func Check(ctx context.Context, name string, cfg config.Issuer) error {
+	return newIssuer(name, cfg, nil, func(context.Context, string, time.Duration, bool) {}).Check(ctx)
 }
 
 // Method returns the Session.Method of issuer's workloads, or "none" if there
@@ -90,6 +99,26 @@ func (s *Service) Method(issuer string) string {
 		return i.Method()
 	}
 	return "none"
+}
+
+// Current reports whether session is still good under the config this server
+// has. A host's is not once its key is gone from the issuer of its role.
+func (s *Service) Current(session store.Session) bool {
+	if session.Method != store.MethodHost {
+		return true
+	}
+	i := s.issuers[s.roles[session.Role].Issuer]
+	return i != nil && i.HostKey != "" && session.Identity == i.host()
+}
+
+// host is who the holder of the issuer's host key is: its name, and which key
+// it has.
+func (i *issuer) host() string {
+	public, err := hostkey.ParsePublic(i.HostKey)
+	if err != nil {
+		return "" // config.Parse has refused it
+	}
+	return i.name + " key " + hostkey.ID(public)
 }
 
 // Login checks that token was signed by issuer and can take role, and starts a
@@ -129,6 +158,9 @@ func (s *Service) check(ctx context.Context, i *issuer, issuer, role string, tok
 	if !s.roles[role].Matches(issuer, claims) {
 		return "", ErrClaims
 	}
+	if i.HostKey != "" {
+		return i.host(), nil
+	}
 	text := func(name string) string { v, _ := claims[name].(string); return v }
 	if i.Kubernetes != "" {
 		return text("sub"), nil
@@ -139,7 +171,11 @@ func (s *Service) check(ctx context.Context, i *issuer, issuer, role string, tok
 // verify checks everything about a token but what its claims are good for, and
 // returns them.
 func (i *issuer) verify(ctx context.Context, token string) (map[string]any, error) {
-	parsed, err := jose.ParseSignedCompact(token, algorithms)
+	accepted := algorithms
+	if i.HostKey != "" {
+		accepted = hostAlgorithms
+	}
+	parsed, err := jose.ParseSignedCompact(token, accepted)
 	if err != nil || len(parsed.Signatures) != 1 || parsed.Signatures[0].Header.KeyID == "" {
 		return nil, ErrToken
 	}
@@ -148,7 +184,7 @@ func (i *issuer) verify(ctx context.Context, token string) (map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
-	cfg := &oidc.Config{ClientID: i.Audience, SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256}}
+	cfg := &oidc.Config{ClientID: i.Audience, SupportedSigningAlgs: []string{string(parsed.Signatures[0].Header.Algorithm)}}
 	good, err := oidc.NewVerifier(keys.issuer, &oidc.StaticKeySet{PublicKeys: keys.byID[kid]}, cfg).Verify(ctx, token)
 	if _, ok := errors.AsType[*oidc.TokenExpiredError](err); ok {
 		return nil, ErrExpired
@@ -156,6 +192,11 @@ func (i *issuer) verify(ctx context.Context, token string) (map[string]any, erro
 	claims := map[string]any{}
 	if err != nil || good.Claims(&claims) != nil {
 		return nil, ErrToken // the reason can quote the token
+	}
+	// A platform decides how long its tokens last. A host would decide for
+	// itself, so nobody who copied a token may use it for long.
+	if i.HostKey != "" && (good.Expiry.Sub(good.IssuedAt) > hostkey.TokenLife || time.Until(good.IssuedAt) > clockSkew) {
+		return nil, ErrToken
 	}
 	return claims, nil
 }

@@ -20,8 +20,9 @@ internal/policy/    what a role may do; no SQL, no HTTP
 internal/hybridtls/ the one TLS configuration, for both ends; tlstest/ writes certificates for tests
 internal/password/  Argon2id, how many run at once, and which passwords are acceptable
 internal/account/   logging in and changing a password: counts the attempt, checks, then asks the store to act
-internal/workload/  logging in GitHub Actions jobs and Kubernetes pods: issuers, their keys, and a token's claims;
-                    workloadtest/ is an issuer for tests
+internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and the tokens it signs
+internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
+                    token's claims; workloadtest/ is an issuer for tests
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
 internal/client/    the CLI's side of the API; no telemetry

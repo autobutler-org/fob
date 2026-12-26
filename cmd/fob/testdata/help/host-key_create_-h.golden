@@ -1,0 +1,13 @@
+$ fob host-key create -h
+exit 0
+--- stdout
+usage: fob host-key create <file>
+
+Create an Ed25519 key for the host this runs on, and print its public part for
+the server config. The private part stays in the file, which only its owner can
+read: whoever has it can log in as the host.
+
+If the file exists already, its key is kept and the public part is printed again.
+
+The host then runs 'fob login --role ROLE --issuer NAME --host-key-file FILE'.
+--- stderr

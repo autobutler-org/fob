@@ -123,6 +123,56 @@ func TestProjects(t *testing.T) {
 	}
 }
 
+const hosts = `
+tls: {cert: /etc/fob/tls.crt, key: /etc/fob/tls.key}
+database: {url_file: /run/fob/database-url}
+root_keys: [/run/fob/root.key]
+issuers:
+  web1:
+    host_key: Nn2TmeV0aqSRkS13JMF6xEZHvJCJ7pX2b6DaqQbCbRw=
+    audience: https://fob.example.com
+roles:
+  quark-web:
+    issuer: web1
+    allow: [{project: quark, env: [prod], can: read}]
+`
+
+func TestHosts(t *testing.T) {
+	cfg, err := config.Parse([]byte(hosts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Issuers["web1"].Method(); got != store.MethodHost {
+		t.Errorf("method = %s", got)
+	}
+	// The issuer's name is all there is to say about a host.
+	role := cfg.Roles["quark-web"]
+	if !role.Matches("web1", map[string]any{"sub": "web1"}) || role.Matches("web1", map[string]any{"sub": "web2"}) || role.Matches("web2", map[string]any{"sub": "web1"}) {
+		t.Errorf("claims = %v", role.Claims)
+	}
+
+	const issuer = "    audience: https://fob.example.com\n"
+	tests := []struct{ name, from, to, want string }{
+		{"no audience", issuer, "", "issuers: web1: audience is required"},
+		{"a bad key", "Nn2T", "N", "issuers: web1: host_key"},
+		{"a url", issuer, issuer + "    url: https://x.example.com\n", "issuers: web1: host_key"},
+		{"a keys file", issuer, issuer + "    keys_file: /x\n", "issuers: web1: host_key"},
+		{"a cluster", issuer, issuer + "    kubernetes: in-cluster\n", "issuers: web1: host_key"},
+		{"an owner", issuer, issuer + "    repository_owner_id: \"1\"\n", "issuers: web1: host_key"},
+		{"claims", "issuer: web1\n", "issuer: web1\n    claims: {sub: web2}\n", "roles: quark-web: claims"},
+		{"a removed issuer", "  web1:", "  web2:", `roles: quark-web: there is no issuer "web1"`},
+		{"accounts", "issuer: web1\n", "issuer: web1\n    accounts: true\n", "roles: quark-web: accounts is for people"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.Parse([]byte(strings.Replace(hosts, tt.from, tt.to, 1)))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want it to say %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestUnsafeIssuersAndRoles(t *testing.T) {
 	const (
 		audience = "    audience: https://fob.example.com\n    repository_owner_id"

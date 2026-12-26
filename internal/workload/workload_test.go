@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/config"
+	"github.com/autobutler-org/fob/internal/hostkey"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
@@ -26,7 +27,7 @@ func (c *clock) forward(d time.Duration) { c.now = c.now.Add(d) }
 
 func discovered(t *testing.T, remote *test.Issuer) (*issuer, *clock) {
 	t.Helper()
-	i := newIssuer(config.Issuer{URL: remote.URL, Audience: test.Audience}, remote.Client().Transport, func(context.Context, string, time.Duration, bool) {})
+	i := newIssuer("test", config.Issuer{URL: remote.URL, Audience: test.Audience}, remote.Client().Transport, func(context.Context, string, time.Duration, bool) {})
 	c := &clock{time.Now()}
 	i.now = func() time.Time { return c.now }
 	return i, c
@@ -85,6 +86,66 @@ func TestVerify(t *testing.T) {
 		if !errors.Is(err, tt.want) || (err == nil) != (claims["repository_id"] == "123456") {
 			t.Errorf("%s: %v, %v, want %v", tt.name, claims, err, tt.want)
 		}
+	}
+}
+
+func TestVerifyHost(t *testing.T) {
+	k, public := test.Host(t)
+	stranger, _ := test.Host(t)
+	posing := stranger
+	posing.ID = k.ID
+	rsa := test.RSA(t, k.ID)
+	i := newIssuer("web1", config.Issuer{HostKey: public, Audience: test.Audience}, nil, nil)
+	good := test.HostClaims("web1")
+	with := func(changes map[string]any) string { return k.Sign(t, test.With(good, changes)) }
+	at := func(iat, exp time.Duration) string {
+		now := time.Now()
+		return with(map[string]any{"iat": now.Add(iat).Unix(), "exp": now.Add(exp).Unix()})
+	}
+	own, err := hostkey.Create(filepath.Join(t.TempDir(), "host.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := own.Token("web1", test.Audience)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name, token string
+		want        error
+	}{
+		{"good", with(nil), nil},
+		{"a clock that is a little ahead", at(30*time.Second, 5*time.Minute+30*time.Second), nil},
+		{"longer than 5 minutes", at(0, 5*time.Minute+time.Second), ErrToken},
+		{"longer than 5 minutes, and nearly over", at(-time.Hour, time.Minute), ErrToken},
+		{"made for later", at(time.Hour, time.Hour+time.Minute), ErrToken},
+		{"no start", with(map[string]any{"iat": nil}), ErrToken},
+		{"no expiry", with(map[string]any{"exp": nil}), ErrExpired},
+		{"expired", at(-2*time.Minute, -time.Second), ErrExpired},
+		{"wrong audience", with(map[string]any{"aud": "https://other.example.com"}), ErrToken},
+		{"another host's name", with(map[string]any{"iss": "web2"}), ErrToken},
+		{"another key", stranger.Sign(t, good), ErrUnknownKey},
+		{"another key with this one's ID", posing.Sign(t, good), ErrToken},
+		{"another algorithm", rsa.Sign(t, good), ErrToken},
+		{"what the CLI signs, with an unknown key", string(made.Reveal()), ErrUnknownKey},
+	}
+	for _, tt := range tests {
+		claims, err := i.verify(t.Context(), tt.token)
+		if !errors.Is(err, tt.want) || (err == nil) != (claims["sub"] == "web1") {
+			t.Errorf("%s: %v, %v, want %v", tt.name, claims, err, tt.want)
+		}
+	}
+	i = newIssuer("web1", config.Issuer{HostKey: own.Public(), Audience: test.Audience}, nil, nil)
+	if _, err := i.verify(t.Context(), string(made.Reveal())); err != nil {
+		t.Errorf("what the CLI signs: %v", err)
+	}
+
+	// Only hosts may use EdDSA.
+	remote := test.NewIssuer(t, k, test.RSA(t, "a"))
+	j, _ := discovered(t, remote)
+	if _, err := j.verify(t.Context(), k.Sign(t, test.GitHub(remote.URL))); !errors.Is(err, ErrToken) {
+		t.Errorf("EdDSA from an OIDC issuer: %v", err)
 	}
 }
 
@@ -174,7 +235,7 @@ func TestInCluster(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	i := newIssuer(config.Issuer{Kubernetes: config.InCluster, Audience: test.Audience}, nil, func(_ context.Context, provider string, _ time.Duration, ok bool) {
+	i := newIssuer("test", config.Issuer{Kubernetes: config.InCluster, Audience: test.Audience}, nil, func(_ context.Context, provider string, _ time.Duration, ok bool) {
 		if provider != "kubernetes" || !ok {
 			t.Errorf("observed %s %v", provider, ok)
 		}

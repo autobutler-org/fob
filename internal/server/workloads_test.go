@@ -2,9 +2,11 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/config"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
@@ -18,12 +20,16 @@ type workloads struct {
 	github       *test.Issuer
 	job          test.Key
 	here, others test.Key
+	web1, web2   test.Key // hosts
 }
 
 func (s *site) withWorkloads(t *testing.T) *workloads {
 	t.Helper()
 	w := &workloads{job: test.RSA(t, "job"), here: test.RSA(t, "k"), others: test.EC(t, "k")}
 	w.github = test.NewIssuer(t, w.job)
+	var web1, web2 string
+	w.web1, web1 = test.Host(t)
+	w.web2, web2 = test.Host(t)
 	cfg, err := config.Parse(fmt.Appendf(nil, `
 tls: {cert: /x, key: /x}
 database: {url_file: /x}
@@ -32,6 +38,8 @@ issuers:
   github: {url: %q, audience: %q, repository_owner_id: "7890"}
   cluster: {kubernetes: external, url: %q, audience: %q, keys_file: %q}
   other: {kubernetes: external, url: %q, audience: %q, keys_file: %q}
+  web1: {host_key: %q, audience: %q}
+  web2: {host_key: %q, audience: %q}
 projects:
   demo:
     github:
@@ -46,7 +54,14 @@ roles:
     issuer: other
     claims: {sub: "system:serviceaccount:demo:app"}
     allow: [{project: demo, env: [staging], can: read}]
-`, w.github.URL, test.Audience, clusterISS, test.Audience, test.WriteJWKS(t, w.here), clusterISS, test.Audience, test.WriteJWKS(t, w.others)))
+  demo-web1:
+    issuer: web1
+    allow: [{project: demo, env: [prod], can: read}]
+  demo-web2:
+    issuer: web2
+    allow: [{project: demo, env: [staging], can: read}]
+`, w.github.URL, test.Audience, clusterISS, test.Audience, test.WriteJWKS(t, w.here), clusterISS, test.Audience, test.WriteJWKS(t, w.others),
+		web1, test.Audience, web2, test.Audience))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +99,7 @@ func TestWorkloadsReadTheirOwnEnvironment(t *testing.T) {
 		{"pull request", "github", "demo/pull-request", w.job.Sign(t, test.With(job, pr)), "", "staging prod"},
 		{"pod", "cluster", "demo/workload/staging", w.here.Sign(t, test.Kubernetes(clusterISS, "demo-staging", "app")), "staging", "staging"},
 		{"pod of the other cluster", "other", "other-cluster", w.others.Sign(t, test.Kubernetes(clusterISS, "demo", "app")), "staging", "staging"},
+		{"host", "web1", "demo-web1", w.web1.Sign(t, test.HostClaims("web1")), "prod", "prod"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -148,6 +164,11 @@ func TestWorkloadLoginRefused(t *testing.T) {
 		{"the other cluster's pod", "cluster", "demo/workload/prod", w.others.Sign(t, pod)},
 		{"the other cluster's role", "other", "other-cluster", w.here.Sign(t, pod)},
 		{"the other cluster's role by this issuer", "cluster", "other-cluster", w.here.Sign(t, pod)},
+		{"another host", "web1", "demo-web1", w.web2.Sign(t, test.HostClaims("web1"))},
+		{"another host's role", "web1", "demo-web2", w.web1.Sign(t, test.HostClaims("web1"))},
+		{"a host as another", "web2", "demo-web2", w.web1.Sign(t, test.HostClaims("web2"))},
+		{"a host with another's name", "web1", "demo-web1", w.web1.Sign(t, test.With(test.HostClaims("web1"), map[string]any{"sub": "web2"}))},
+		{"a host's token for an hour", "web1", "demo-web1", w.web1.Sign(t, test.With(test.HostClaims("web1"), map[string]any{"exp": time.Now().Add(time.Hour).Unix()}))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +180,38 @@ func TestWorkloadLoginRefused(t *testing.T) {
 	}
 	s.want(t, 400, "POST", "/v1/auth/github/login", "", `x`)
 	s.want(t, 200, "POST", "/v1/auth/github/login", "", workloadBody(deploy, w.job.Sign(t, job)))
+}
+
+// TestHostKeyRemoved: a host's open sessions must not outlive its key.
+func TestHostKeyRemoved(t *testing.T) {
+	site := newSite(t)
+	w := site.withWorkloads(t)
+	before := site.start(t)
+	before.want(t, 200, "POST", "/v1/secret/data/"+demoProd, site.token(t, "admin"), `{"data":{"value":"x"}}`)
+	login := workloadBody("demo-web1", w.web1.Sign(t, test.HostClaims("web1")))
+	token := before.want(t, 200, "POST", "/v1/auth/web1/login", "", login).token(t)
+	before.want(t, 200, "GET", "/v1/secret/data/"+demoProd, token, "")
+
+	_, replaced := test.Host(t)
+	issuer, role := site.cfg.Issuers["web1"], site.cfg.Roles["demo-web1"]
+	for name, change := range map[string]func(){
+		"another key":          func() { issuer.HostKey = replaced; site.cfg.Issuers["web1"] = issuer },
+		"a role given to web2": func() { role.Issuer = "web2"; site.cfg.Roles["demo-web1"] = role },
+		"no role and no key":   func() { delete(site.cfg.Issuers, "web1"); delete(site.cfg.Roles, "demo-web1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			issuers, roles := maps.Clone(site.cfg.Issuers), maps.Clone(site.cfg.Roles)
+			defer func() { site.cfg.Issuers, site.cfg.Roles = issuers, roles }()
+			site.cfg.Issuers, site.cfg.Roles = maps.Clone(issuers), maps.Clone(roles)
+			change()
+			after := site.start(t)
+			after.want(t, 403, "GET", "/v1/secret/data/"+demoProd, token, "")
+			after.want(t, 403, "GET", "/v1/secret/metadata/"+demoProd, token, "")
+			after.want(t, 401, "POST", "/v1/auth/web1/login", "", login)
+		})
+	}
+	// An ordinary restart keeps them.
+	site.start(t).want(t, 200, "GET", "/v1/secret/data/"+demoProd, token, "")
 }
 
 func TestWorkloadLoginLimit(t *testing.T) {

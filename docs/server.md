@@ -48,10 +48,10 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
 
-A role is for people, or for the workloads of [an issuer](#github-actions-and-kubernetes). `people` lists
-the usernames that hold a role, and a person has everything all their roles allow. `accounts: true` allows the
-`fob user` and `fob session` commands. Someone who can reset a password can log in as its owner, so **`accounts` is
-worth every role any person holds**.
+A role is for people, or for the workloads of an issuer: [jobs and pods](#github-actions-and-kubernetes), or
+[a Linux host](#linux-hosts). `people` lists the usernames that hold a role, and a person has everything all their roles
+allow. `accounts: true` allows the `fob user` and `fob session` commands. Someone who can reset a password can log in as
+its owner, so **`accounts` is worth every role any person holds**.
 
 Someone who may not see a secret gets the same answer whether or not it exists.
 
@@ -177,6 +177,40 @@ the same `iss`; the name in the config says whose keys count. For `keys_file`, u
 
 **Limits.** After 30 refused logins in 15 minutes for one role from one address, more get a 429. Logins that succeed do
 not count.
+
+## Linux hosts
+
+A host has no platform to sign for it, so it signs its own tokens with an Ed25519 key. Make the key on the host. It
+prints the public part, which is not a secret:
+
+```sh
+fob host-key create /etc/fob/host.key
+```
+
+Put that in the server config as an issuer named after the host, name it in a role, and restart the servers:
+
+```yaml
+issuers:
+  web1:
+    host_key: 3q2+7w...=                               # what fob host-key create printed
+    audience: https://fob.example.com
+roles:
+  quark-web1:
+    issuer: web1                                       # no claims: the key says which host it is
+    allow: [{project: quark, env: [prod], can: read}]
+```
+
+The host then logs in, as the owner of the key file:
+
+```sh
+fob login --role quark-web1 --issuer web1 --host-key-file /etc/fob/host.key
+fob get quark/db/prod
+```
+
+A token lasts 5 minutes, and the server refuses one that is made for longer or more than a minute in the future, so keep
+the host's clock right. The session lasts 15 minutes. **Whoever can read the key file can log in as the host.** To shut
+a host out, remove its issuer and its roles, or replace `host_key`, and restart the servers: that ends its open sessions
+as well. The limits on refused logins are those of jobs and pods.
 
 ## Sessions without a login
 
