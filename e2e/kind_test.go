@@ -255,7 +255,7 @@ spec:
       volumeMounts: *mounts
 `)
 	c.kubectl("-n", "fob", "wait", "--for=condition=Ready", "pod/fob", "--timeout=4m")
-	c.fob("", "login", "--role", "keeper", "--issuer", "web1", "--host-key-file", configDir+"/host.key")
+	c.fob("", "login", "--role", "keeper", "--issuer", "web1", "--audience", audience, "--host-key-file", configDir+"/host.key")
 }
 
 func (c cluster) startOperator() {
@@ -407,7 +407,7 @@ WorkingDirectory=`+repoDir+`
 RuntimeDirectory=demo
 Environment=XDG_CONFIG_HOME=/run/demo FOB_SERVER=https://127.0.0.1:8443 FOB_CA_FILE=`+configDir+`/tls.crt
 Environment="FOB_EXEC=/usr/local/bin/demo-app serve"
-ExecStartPre=fob login --role demo-web1 --issuer web1 --host-key-file `+configDir+`/host.key
+ExecStartPre=fob login --role demo-web1 --issuer web1 --audience `+audience+` --host-key-file `+configDir+`/host.key
 ExecStart=/bin/false
 `)
 	c.run("", "docker", c.onNode("install", "-D", "-m", "644", "deploy/prod/fob.conf", "/etc/systemd/system/demo.service.d/fob.conf")...)
