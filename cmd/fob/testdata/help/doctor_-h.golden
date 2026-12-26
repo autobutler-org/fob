@@ -1,0 +1,21 @@
+$ fob doctor -h
+exit 0
+--- stdout
+usage: fob doctor [flags]
+
+Check that the server answers and that your login works. With --config, check a
+server's own setup where it runs: its config, certificate, root key, database
+and schema. It exits 1 if anything needs fixing.
+
+Flags:
+  --config FILE
+      check the server config file and what it names
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

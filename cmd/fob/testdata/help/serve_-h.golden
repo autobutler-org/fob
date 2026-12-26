@@ -1,0 +1,20 @@
+$ fob serve -h
+exit 0
+--- stdout
+usage: fob serve [flags]
+
+Serve the API until SIGTERM or an interrupt, then finish the requests in
+progress. The server keeps no state, so any number of them can run on one
+database with the same config. Run 'fob migrate' and 'fob keys init' first.
+
+docs/server.md describes the config file and docs/observability.md the signals.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+
+Environment:
+  OTEL_EXPORTER_OTLP_ENDPOINT and the other standard OTEL_* variables
+      Where to export traces, metrics and logs. Without them nothing is
+      exported; JSON logs still go to standard output.
+--- stderr

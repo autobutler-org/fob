@@ -1,0 +1,22 @@
+$ fob ls -h
+exit 0
+--- stdout
+usage: fob ls [flags] [<project>]
+
+List each secret that has a value, by environment, as far as your role may see.
+No value is shown.
+
+Flags:
+  --json
+      print JSON
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

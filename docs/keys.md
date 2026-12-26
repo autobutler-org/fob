@@ -2,6 +2,7 @@
 
 ```text
 root key       32 random bytes in a file, never in the database
+ ├─ session key random; in the store row, encrypted by the root key; authenticates sessions
  └─ KEK        random, one at a time; in the store row, encrypted by the root key
      ├─ data key   random, one per secret version; encrypted by the KEK
      │   └─ the version's fields
@@ -15,6 +16,9 @@ Each ciphertext is bound to the store, its purpose, project, secret, environment
 any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
 back an old copy of rows that belong together.
 
+A session's row is authenticated with the session key and the secret half of its token, which is never stored. Someone who
+can only write to the database cannot create a session, change its role or extend it.
+
 ## Set up
 
 ```sh
@@ -25,10 +29,12 @@ fob keys init --root-key-file root.key
 
 The URL must have `sslmode=verify-full`. A database on the same machine can have `sslmode=disable` instead.
 
+`fob keys init` is safe to repeat. Run it again after an upgrade that says the store has no session key.
+
 **Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
 
 The file must be readable only by its owner. Kubernetes mounts a secret group-readable for a pod with an `fsGroup`;
-`--root-key-group-readable` accepts that. A file everyone can read is always refused.
+`--root-key-group-readable`, or `root_key_group_readable: true` in the server config, accepts that. A file everyone can read is always refused.
 
 ## Change the KEK
 

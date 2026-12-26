@@ -55,7 +55,7 @@ func LoadRootKey(path string, groupReadable bool) (RootKey, error) {
 	if extra := mode &^ allowed; extra != 0 {
 		hint := ""
 		if extra == 0o040 {
-			hint = ", or pass --root-key-group-readable if this is a Kubernetes secret mount"
+			hint = ", or pass --root-key-group-readable (root_key_group_readable: true in the server config) if this is a Kubernetes secret mount"
 		}
 		return RootKey{}, fmt.Errorf("root key file %s has mode %04o, so other users can reach it: run `chmod 600 %s`%s", path, mode, path, hint)
 	}

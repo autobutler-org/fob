@@ -1,0 +1,25 @@
+$ fob meta -h
+exit 0
+--- stdout
+usage: fob meta [flags] <address> [<key=value>...]
+
+Show the metadata of SECRET/ENV, or change it with KEY=VALUE arguments. KEY= on
+its own removes a key. Metadata is not for secret values: everyone who may see
+that the secret exists can read it.
+
+Flags:
+  --json
+      print JSON
+  --project PROJECT
+      the project, when the address does not name one
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

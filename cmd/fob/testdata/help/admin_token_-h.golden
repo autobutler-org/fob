@@ -1,0 +1,18 @@
+$ fob admin token -h
+exit 0
+--- stdout
+usage: fob admin token [flags]
+
+Issue a session for a role in the server config and print its token. It uses the
+database and the root key directly, so it works when nobody can log in.
+
+Use the token by setting FOB_TOKEN to it.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+  --role ROLE
+      the role in the server config to act as (required)
+  --ttl DURATION
+      how long the session lasts, up to 24h (default 1h0m0s)
+--- stderr

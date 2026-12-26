@@ -1,0 +1,177 @@
+package telemetry
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// seconds are the histogram bounds of the HTTP semantic conventions. 0.1 is
+// the latency objective.
+var seconds = metric.WithExplicitBucketBoundaries(0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10)
+
+type instruments struct {
+	meter             metric.Meter
+	serverDuration    metric.Float64Histogram
+	activeRequests    metric.Int64UpDownCounter
+	operationDuration metric.Float64Histogram
+	operations        metric.Int64Counter
+	denials           metric.Int64Counter
+	queryDuration     metric.Float64Histogram
+	poolWait          metric.Float64Histogram
+	poolPending       metric.Int64UpDownCounter
+	poolTimeouts      metric.Int64Counter
+}
+
+func newInstruments(m metric.Meter) (*instruments, error) {
+	var errs []error
+	histogram := func(name, desc string) metric.Float64Histogram {
+		h, err := m.Float64Histogram(name, metric.WithUnit("s"), metric.WithDescription(desc), seconds)
+		errs = append(errs, err)
+		return h
+	}
+	counter := func(name, unit, desc string) metric.Int64Counter {
+		c, err := m.Int64Counter(name, metric.WithUnit(unit), metric.WithDescription(desc))
+		errs = append(errs, err)
+		return c
+	}
+	active := func(name, unit, desc string) metric.Int64UpDownCounter {
+		c, err := m.Int64UpDownCounter(name, metric.WithUnit(unit), metric.WithDescription(desc))
+		errs = append(errs, err)
+		return c
+	}
+	i := &instruments{
+		meter:             m,
+		serverDuration:    histogram("http.server.request.duration", "Duration of HTTP server requests."),
+		activeRequests:    active("http.server.active_requests", "{request}", "HTTP server requests in progress."),
+		operationDuration: histogram("fob.operation.duration", "Duration of Fob operations."),
+		operations:        counter("fob.operations", "{operation}", "Fob operations by how they ended."),
+		denials:           counter("fob.auth.denials", "{denial}", "Requests refused for want of a login or a grant."),
+		queryDuration:     histogram("db.client.operation.duration", "Duration of queries to Fob's database."),
+		poolWait:          histogram("db.client.connection.wait_time", "Time spent getting a connection from the pool."),
+		poolPending:       active("db.client.connection.pending_requests", "{request}", "Requests waiting for a connection."),
+		poolTimeouts:      counter("db.client.connection.timeouts", "{timeout}", "Requests that gave up waiting for a connection."),
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, fmt.Errorf("create the instruments: %w", err)
+	}
+	return i, nil
+}
+
+var poolName = attribute.String("db.client.connection.pool.name", "fob")
+
+// Watch reports, at each collection, pool's connections and that the server
+// is ready. Call it once the root key has opened the store.
+func (t *Telemetry) Watch(pool *pgxpool.Pool) error {
+	m := t.instruments.meter
+	count, err1 := m.Int64ObservableUpDownCounter("db.client.connection.count", metric.WithUnit("{connection}"), metric.WithDescription("Database connections by state."))
+	most, err2 := m.Int64ObservableUpDownCounter("db.client.connection.max", metric.WithUnit("{connection}"), metric.WithDescription("The most database connections allowed."))
+	ready, err3 := m.Int64ObservableGauge("fob.ready", metric.WithUnit("1"), metric.WithDescription("1 when the root key has opened the store."))
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return fmt.Errorf("create the pool gauges: %w", err)
+	}
+	state := func(s string) metric.MeasurementOption {
+		return metric.WithAttributes(poolName, attribute.String("db.client.connection.state", s))
+	}
+	_, err := m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		stats := pool.Stat()
+		o.ObserveInt64(count, int64(stats.AcquiredConns()), state("used"))
+		o.ObserveInt64(count, int64(stats.IdleConns()), state("idle"))
+		o.ObserveInt64(most, int64(stats.MaxConns()), metric.WithAttributes(poolName))
+		o.ObserveInt64(ready, 1)
+		return nil
+	}, count, most, ready)
+	if err != nil {
+		return fmt.Errorf("register the pool gauges: %w", err)
+	}
+	return nil
+}
+
+// PoolTracer returns a pgx tracer that records each query and each wait for a
+// connection. A query is named after its sqlc query, never by its text or its
+// arguments.
+func (t *Telemetry) PoolTracer() pgx.QueryTracer { return poolTracer{t} }
+
+type poolTracer struct{ *Telemetry }
+
+type (
+	queryKey   struct{}
+	acquireKey struct{}
+	timedQuery struct {
+		name  string
+		start time.Time
+		span  trace.Span
+	}
+)
+
+var queryName = regexp.MustCompile(`^-- name: (\w+) :`)
+
+func (t poolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	name := "other" // begin, commit and the like
+	if m := queryName.FindStringSubmatch(data.SQL); m != nil {
+		name = m[1]
+	}
+	ctx, span := t.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+		attribute.String("db.system.name", "postgresql"), attribute.String("db.operation.name", name)))
+	return context.WithValue(ctx, queryKey{}, timedQuery{name, time.Now(), span})
+}
+
+func (t poolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	q, ok := ctx.Value(queryKey{}).(timedQuery)
+	if !ok {
+		return
+	}
+	attrs := []attribute.KeyValue{attribute.String("db.system.name", "postgresql"), attribute.String("db.operation.name", q.name)}
+	if data.Err != nil {
+		kind := queryError(data.Err)
+		attrs = append(attrs, attribute.String("error.type", kind))
+		q.span.SetAttributes(attribute.String("error.type", kind))
+		q.span.SetStatus(codes.Error, kind)
+	}
+	t.instruments.queryDuration.Record(context.WithoutCancel(ctx), time.Since(q.start).Seconds(), metric.WithAttributes(attrs...))
+	q.span.End()
+}
+
+// TraceAcquireStart implements pgxpool.AcquireTracer.
+func (t poolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	t.instruments.poolPending.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(poolName))
+	return context.WithValue(ctx, acquireKey{}, time.Now())
+}
+
+// TraceAcquireEnd implements pgxpool.AcquireTracer.
+func (t poolTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
+	start, ok := ctx.Value(acquireKey{}).(time.Time)
+	if !ok {
+		return
+	}
+	rec := context.WithoutCancel(ctx)
+	t.instruments.poolPending.Add(rec, -1, metric.WithAttributes(poolName))
+	t.instruments.poolWait.Record(rec, time.Since(start).Seconds(), metric.WithAttributes(poolName))
+	if errors.Is(data.Err, context.DeadlineExceeded) {
+		t.instruments.poolTimeouts.Add(rec, 1, metric.WithAttributes(poolName))
+	}
+}
+
+// queryError maps an error to a fixed list. Its text can hold anything.
+func queryError(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	}
+	if _, ok := errors.AsType[*pgconn.PgError](err); ok {
+		return "database"
+	}
+	return "connection"
+}

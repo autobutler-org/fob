@@ -1,0 +1,287 @@
+// Package client talks to a Fob server's API. It sends its token to the one
+// server it was made for and nowhere else: only over TLS with hybrid
+// post-quantum key exchange, and never along a redirect. It sends no
+// telemetry.
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/autobutler-org/fob/internal/hybridtls"
+	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/store"
+)
+
+const (
+	// retryFor is how long a request is tried again while the server says it
+	// is unavailable.
+	retryFor = 30 * time.Second
+	// maxAnswer bounds what is read from a server.
+	maxAnswer = 8 << 20
+)
+
+// Client calls one server.
+type Client struct {
+	origin   string
+	token    redact.Value
+	http     *http.Client
+	retryFor time.Duration
+}
+
+// New returns a client for the server at address, an https:// URL with no
+// path. caFile names extra certificate authorities to trust, and may be empty.
+func New(address, caFile string, token redact.Value) (*Client, error) {
+	origin, err := Origin(address)
+	if err != nil {
+		return nil, err
+	}
+	cfg := hybridtls.Config()
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read the certificate authority file: %w", err)
+		}
+		if cfg.RootCAs, err = x509.SystemCertPool(); err != nil {
+			cfg.RootCAs = x509.NewCertPool()
+		}
+		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%s holds no PEM certificate: point FOB_CA_FILE at the authority that signed the server's certificate", caFile)
+		}
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = cfg
+	return &Client{origin: origin, token: token, retryFor: retryFor, http: &http.Client{
+		Transport:     transport,
+		Timeout:       time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+// Origin checks address and returns it in the one form a login is kept under.
+func Origin(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("the server address is not an https:// URL with only a host and port: set FOB_SERVER to one such as https://fob.example.com")
+	}
+	host := u.Host
+	if u.Port() == "443" {
+		host = u.Host[:len(u.Host)-len(":443")]
+	}
+	return "https://" + string(bytes.ToLower([]byte(host))), nil
+}
+
+// Error is an answer that is not a success. Its text says what to do next.
+type Error struct {
+	Status  int
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
+
+// IsStatus reports whether err is a server's answer with status.
+func IsStatus(err error, status int) bool {
+	answer, ok := errors.AsType[*Error](err)
+	return ok && answer.Status == status
+}
+
+// Do sends in as JSON, unless it is nil, and decodes the answer into out,
+// unless that is nil. A 503 is tried again for a while, so every write that
+// must not happen twice needs a compare-and-set version.
+func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return errors.New("encode the request")
+		}
+	}
+	deadline := time.Now().Add(c.retryFor)
+	for {
+		wait, err := c.once(ctx, method, path, body, out)
+		if !IsStatus(err, http.StatusServiceUnavailable) || time.Now().Add(wait).After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (c *Client) once(ctx context.Context, method, path string, body []byte, out any) (wait time.Duration, err error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("make the request: %w", err)
+	}
+	if len(c.token.Reveal()) > 0 {
+		req.Header.Set("Authorization", "Bearer "+string(c.token.Reveal()))
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, explain(c.origin, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if err != nil {
+		return 0, fmt.Errorf("read the answer from %s: %w", c.origin, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var failed struct {
+			Errors []string `json:"errors"`
+		}
+		message := fmt.Sprintf("%s answered %s, which is not what a Fob server says: check FOB_SERVER", c.origin, resp.Status)
+		if json.Unmarshal(raw, &failed) == nil && len(failed.Errors) > 0 {
+			message = failed.Errors[0]
+		}
+		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return time.Duration(max(1, seconds)) * time.Second, &Error{resp.StatusCode, message}
+	}
+	if out != nil && json.Unmarshal(raw, out) != nil {
+		return 0, fmt.Errorf("%s did not answer as a Fob server does: check FOB_SERVER", c.origin)
+	}
+	return 0, nil
+}
+
+// explain adds what to do to the errors people will meet.
+func explain(origin string, err error) error {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return fmt.Errorf("the certificate of %s is not trusted: if a private authority signed it, set FOB_CA_FILE to that authority's certificate: %w", origin, err)
+	}
+	if _, ok := errors.AsType[tls.AlertError](err); ok {
+		return fmt.Errorf("%s refused the TLS connection: check that TLS ends inside Fob and not at a proxy: %w", origin, err)
+	}
+	return fmt.Errorf("reach %s (check FOB_SERVER, and that the server is running): %w", origin, err)
+}
+
+// Secret is one version of a secret.
+type Secret struct {
+	Fields  map[string]string
+	Version int64
+}
+
+// Metadata is everything about a secret but its values.
+type Metadata struct {
+	Current  int64              `json:"current_version"` // 0 when deleted
+	Latest   int64              `json:"latest_version"`
+	Versions map[string]Version `json:"versions"`
+	Custom   map[string]string  `json:"custom_metadata"`
+	Revision int64              `json:"metadata_revision"`
+}
+
+// Version describes one version.
+type Version struct {
+	Number  int64  `json:"version"`
+	State   string `json:"state"`
+	Created string `json:"created_time"`
+}
+
+// Session describes the login in use.
+type Session struct {
+	ID       string   `json:"accessor"`
+	Identity string   `json:"display_name"`
+	Method   string   `json:"method"`
+	Roles    []string `json:"policies"`
+	Expires  string   `json:"expire_time"`
+}
+
+func dataPath(a store.Address) string { return "/v1/secret/data/" + escape(a) }
+
+func metadataPath(a store.Address) string { return "/v1/secret/metadata/" + escape(a) }
+
+func escape(a store.Address) string {
+	return url.PathEscape(a.Project) + "/" + url.PathEscape(a.Secret) + "/" + url.PathEscape(a.Environment)
+}
+
+// Get reads a version of a secret, or the current one when version is 0.
+func (c *Client) Get(ctx context.Context, a store.Address, version int64) (Secret, error) {
+	path := dataPath(a)
+	if version != 0 {
+		path += "?version=" + strconv.FormatInt(version, 10)
+	}
+	var out struct {
+		Data struct {
+			Data     map[string]string `json:"data"`
+			Metadata Version           `json:"metadata"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, path, nil, &out)
+	return Secret{out.Data.Data, out.Data.Metadata.Number}, err
+}
+
+// Put writes a new version, if cas is still the latest one.
+func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]string, cas int64) (int64, error) {
+	var out struct {
+		Data struct {
+			Version int64 `json:"version"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodPost, dataPath(a), map[string]any{"data": fields, "options": map[string]int64{"cas": cas}}, &out)
+	return out.Data.Version, err
+}
+
+// Metadata reads a secret's history and metadata.
+func (c *Client) Metadata(ctx context.Context, a store.Address) (Metadata, error) {
+	var out struct {
+		Data Metadata `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, metadataPath(a), nil, &out)
+	return out.Data, err
+}
+
+// SetMetadata replaces a secret's metadata, if cas is still its revision.
+func (c *Client) SetMetadata(ctx context.Context, a store.Address, custom map[string]string, cas int64) error {
+	return c.Do(ctx, http.MethodPost, metadataPath(a), map[string]any{"custom_metadata": custom, "options": map[string]int64{"cas": cas}}, nil)
+}
+
+// Delete removes a secret's current value, or every version when destroy is
+// set.
+func (c *Client) Delete(ctx context.Context, a store.Address, destroy bool) error {
+	path := dataPath(a)
+	if destroy {
+		path = metadataPath(a)
+	}
+	return c.Do(ctx, http.MethodDelete, path, nil, nil)
+}
+
+// List returns the "secret/environment" names in a project that the caller may
+// check.
+func (c *Client) List(ctx context.Context, project string) ([]string, error) {
+	var out struct {
+		Data struct {
+			Keys []string `json:"keys"`
+		} `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, "/v1/secret/metadata/"+url.PathEscape(project), nil, &out)
+	return out.Data.Keys, err
+}
+
+// Self describes the session in use.
+func (c *Client) Self(ctx context.Context) (Session, error) {
+	var out struct {
+		Data Session `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, "/v1/auth/token/lookup-self", nil, &out)
+	return out.Data, err
+}
+
+// Health asks whether the server can reach its database. It needs no login.
+func (c *Client) Health(ctx context.Context) error {
+	_, err := c.once(ctx, http.MethodGet, "/v1/fob/health", nil, nil)
+	return err
+}

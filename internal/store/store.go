@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -42,6 +45,9 @@ var (
 	// ErrConflict is returned when compare-and-set finds another version than
 	// the caller expected.
 	ErrConflict = errors.New("it changed since you read it: read it again, then retry")
+	// ErrNoSessionKey is returned when the store was made by a release without
+	// sessions.
+	ErrNoSessionKey = errors.New("the store has no session key: run `fob keys init` again to add one")
 	// ErrInvalid is returned for an address or content Fob does not accept.
 	ErrInvalid = errors.New("invalid")
 )
@@ -56,6 +62,9 @@ var (
 	fieldPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
 )
 
+// ValidName reports whether name can be a project, secret or environment.
+func ValidName(name string) bool { return namePattern.MatchString(name) }
+
 func (a Address) validate() error {
 	for _, part := range []struct{ kind, name string }{{"project", a.Project}, {"secret", a.Secret}, {"environment", a.Environment}} {
 		if !namePattern.MatchString(part.name) {
@@ -64,6 +73,13 @@ func (a Address) validate() error {
 	}
 	return nil
 }
+
+// The version states. Only one version of a secret is current. After Delete
+// none is.
+const (
+	stateCurrent   = "current"
+	stateDestroyed = "destroyed"
+)
 
 // Version is one version of a secret, decrypted.
 type Version struct {
@@ -133,7 +149,7 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 		if err != nil {
 			return err
 		}
-		if err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
+		if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
 			return err
 		}
 		if _, err := q.InsertCurrentVersion(ctx, db.InsertCurrentVersionParams{
@@ -175,6 +191,9 @@ func (s *Store) read(ctx context.Context, a Address, number int64) (Version, err
 	}
 	if err != nil {
 		return Version{}, fmt.Errorf("read %s: %w", a, err)
+	}
+	if row.SecretVersion.State == stateDestroyed {
+		return Version{}, fmt.Errorf("%s version %d was destroyed: %w", a, number, ErrNotFound)
 	}
 	k, err := s.openKEK(row.Store)
 	if err != nil {
@@ -254,8 +273,8 @@ func (s *Store) Metadata(ctx context.Context, a Address) (map[string]string, int
 	if err != nil {
 		return nil, 0, fmt.Errorf("read %s metadata: %w", a, err)
 	}
-	if row.MetadataRevision == 0 {
-		return map[string]string{}, 0, nil
+	if row.Metadata == nil { // never set, or destroyed
+		return map[string]string{}, row.MetadataRevision, nil
 	}
 	k, err := s.openKEK(row.Store)
 	if err != nil {
@@ -270,6 +289,111 @@ func (s *Store) Metadata(ctx context.Context, a Address) (map[string]string, int
 		return nil, 0, fmt.Errorf("decrypt %s metadata: %w", a, err)
 	}
 	return metadata, row.MetadataRevision, nil
+}
+
+// Summary describes one version without its content.
+type Summary struct {
+	Number    int64
+	State     string
+	CreatedAt time.Time
+}
+
+// Current reports whether reads return this version.
+func (v Summary) Current() bool { return v.State == stateCurrent }
+
+// Destroyed reports whether the version's content is gone for good.
+func (v Summary) Destroyed() bool { return v.State == stateDestroyed }
+
+// History lists every version of a secret, oldest first.
+func (s *Store) History(ctx context.Context, a Address) ([]Summary, error) {
+	if err := a.validate(); err != nil {
+		return nil, err
+	}
+	rows, err := db.New(s.pool).ListVersions(ctx, db.ListVersionsParams(a))
+	if err != nil {
+		return nil, fmt.Errorf("list versions of %s: %w", a, err)
+	}
+	if len(rows) == 0 {
+		return nil, fmt.Errorf("%s: %w", a, ErrNotFound)
+	}
+	versions := make([]Summary, len(rows))
+	for i, r := range rows {
+		versions[i] = Summary{r.Version, r.State, r.CreatedAt}
+	}
+	return versions, nil
+}
+
+// List returns the address of every secret in project that has a current
+// version. The caller filters it by what its user may see.
+func (s *Store) List(ctx context.Context, project string) ([]Address, error) {
+	if !ValidName(project) {
+		return nil, fmt.Errorf("%w project name %q", ErrInvalid, project)
+	}
+	rows, err := db.New(s.pool).ListSecrets(ctx, project)
+	if err != nil {
+		return nil, fmt.Errorf("list secrets: %w", err)
+	}
+	list := make([]Address, len(rows))
+	for i, r := range rows {
+		list[i] = Address{project, r.Secret, r.Environment}
+	}
+	return list, nil
+}
+
+// Delete leaves a secret without a current version. Its versions can still be
+// read by number and written again.
+func (s *Store) Delete(ctx context.Context, a Address) error {
+	return s.remove(ctx, a, func(q *db.Queries) (int64, error) { return q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)) })
+}
+
+// Destroy erases every version of a secret and its metadata. Backups made
+// earlier still have them.
+func (s *Store) Destroy(ctx context.Context, a Address) error {
+	return s.remove(ctx, a, func(q *db.Queries) (int64, error) {
+		if err := q.DestroyMetadata(ctx, db.DestroyMetadataParams(a)); err != nil {
+			return 0, err
+		}
+		return q.DestroyVersions(ctx, db.DestroyVersionsParams(a))
+	})
+}
+
+func (s *Store) remove(ctx context.Context, a Address, f func(*db.Queries) (int64, error)) error {
+	if err := a.validate(); err != nil {
+		return err
+	}
+	err := s.inWrite(ctx, func(q *db.Queries, _ kek) error {
+		if _, err := q.LockSecret(ctx, db.LockSecretParams(a)); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		n, err := f(q)
+		if err == nil && n == 0 {
+			err = ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("delete %s: %w", a, err)
+	}
+	return nil
+}
+
+// Unavailable reports whether err means Postgres could not be reached or
+// refused service, so that trying again later can work.
+func Unavailable(err error) bool {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
+		// Connection exceptions, too many connections, and shutting down.
+		return strings.HasPrefix(pgErr.Code, "08") || strings.HasPrefix(pgErr.Code, "53") || strings.HasPrefix(pgErr.Code, "57P")
+	}
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+		return true
+	}
+	if _, ok := errors.AsType[net.Error](err); ok {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, net.ErrClosed) || pgconn.SafeToRetry(err)
 }
 
 // inWrite runs f in a transaction that holds the store row FOR SHARE, so the

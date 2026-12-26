@@ -12,8 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strings"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,6 +46,72 @@ func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("reach database (check %s, and that Postgres is running): %w", DatabaseURLEnv, err)
 	}
 	return pool, nil
+}
+
+// connectTimeout is how long one attempt to reach Postgres may take when the
+// URL does not say.
+const connectTimeout = 5 * time.Second
+
+// OpenFile returns a pool of at most size connections on the database whose
+// URL is the one line in the file at path, and checks that the server answers.
+// The file is read again for each new connection, so a changed password needs
+// no restart. tracer may be nil.
+//
+// It asks of the URL what Open does, each time it reads it.
+func OpenFile(ctx context.Context, path string, size int32, tracer pgx.QueryTracer) (*pgxpool.Pool, error) {
+	raw, err := readURL(path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := parseURL(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	cfg.MaxConns = size
+	cfg.MinConns = min(cfg.MinConns, size)
+	cfg.BeforeConnect = func(_ context.Context, conn *pgx.ConnConfig) error {
+		fresh, err := connConfig(path)
+		if err != nil {
+			return err
+		}
+		fresh.Tracer = tracer
+		*conn = *fresh
+		return nil
+	}
+	cfg.ConnConfig.Tracer = tracer
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("reach database (check %s, and that Postgres is running): %w", path, err)
+	}
+	return pool, nil
+}
+
+func readURL(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read the database URL: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func connConfig(path string) (*pgx.ConnConfig, error) {
+	raw, err := readURL(path)
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := parseURL(raw, path)
+	if err != nil {
+		return nil, err
+	}
+	cfg := pooled.ConnConfig
+	if cfg.ConnectTimeout == 0 || cfg.ConnectTimeout == 2*time.Minute { // pgx's default
+		cfg.ConnectTimeout = connectTimeout
+	}
+	return cfg, nil
 }
 
 // parseURL parses a database URL and refuses one that could send the password

@@ -1,0 +1,29 @@
+$ fob set -h
+exit 0
+--- stdout
+usage: fob set [flags] <address>
+
+Write a value for SECRET/ENV, or for PROJECT/SECRET/ENV. Add #FIELD to change
+one field and keep the others.
+
+The value is asked for on a terminal and read from standard input otherwise. It
+is never an argument, because that would stay in your shell history. One
+newline at its end is dropped. With --json, the input is an object of every
+field and its value, and nothing is dropped.
+
+Flags:
+  --json
+      read every field from a JSON object
+  --project PROJECT
+      the project, when the address does not name one
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

@@ -1,0 +1,28 @@
+$ fob rm -h
+exit 0
+--- stdout
+usage: fob rm [flags] <address>
+
+Delete the current value of SECRET/ENV. Its versions stay, and 'fob rollback'
+brings the last one back. With --destroy every version and the metadata are
+erased and cannot be recovered. Deleting a secret here does not revoke it at the
+service it is for.
+
+Flags:
+  --destroy
+      erase every version for good
+  --project PROJECT
+      the project, when the address does not name one
+  --yes
+      do not ask before --destroy
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      The session token to use.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
+--- stderr

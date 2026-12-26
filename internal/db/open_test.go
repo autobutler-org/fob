@@ -3,11 +3,14 @@ package db_test
 import (
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/autobutler-org/fob/internal/db"
+	"github.com/autobutler-org/fob/internal/db/dbtest"
 )
 
 func TestOpenRefusesUnverifiedTLS(t *testing.T) {
@@ -78,5 +81,48 @@ func TestOpenNeverFallsBack(t *testing.T) {
 	// Said out loud, on this machine, it is allowed.
 	if _, err := db.Open(t.Context(), base+"?sslmode=disable"); err == nil || !leaked.Load() {
 		t.Errorf("sslmode=disable on loopback did not connect: %v", err)
+	}
+}
+
+func urlFile(t *testing.T, url string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "url")
+	if err := os.WriteFile(path, []byte(url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestOpenFileRefusesUnverifiedTLS(t *testing.T) {
+	for _, mode := range []string{"", "disable", "prefer", "require", "verify-ca"} {
+		_, err := db.OpenFile(t.Context(), urlFile(t, "postgres://u:hunter2@db.invalid/fob?sslmode="+mode), 1, nil)
+		if err == nil || !strings.Contains(err.Error(), "sslmode") && !strings.Contains(err.Error(), "valid postgres") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("sslmode=%q: %v, want it refused without the password", mode, err)
+		}
+	}
+	_, err := db.OpenFile(t.Context(), urlFile(t, "postgres://u:hunter2@db.invalid/fob?sslmode=verify-full&connect_timeout=1"), 1, nil)
+	if err == nil || strings.Contains(err.Error(), "sslmode") || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("sslmode=verify-full: %v, want only the connection to fail", err)
+	}
+}
+
+func TestOpenFileReadsTheURLAgain(t *testing.T) {
+	good := dbtest.URL(t)
+	path := urlFile(t, good)
+	pool, err := db.OpenFile(t.Context(), path, 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	rename := func(name string) {
+		if err := os.WriteFile(path, []byte(good+"&application_name="+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("changed")
+	pool.Reset()
+	var got string
+	if err := pool.QueryRow(t.Context(), "SELECT current_setting('application_name')").Scan(&got); err != nil || got != "changed" {
+		t.Errorf("application_name = %q, %v; want the one now in the file", got, err)
 	}
 }

@@ -1,0 +1,95 @@
+// Package policy decides what a role may do. Roles come from the server's
+// config file and nowhere else, and anything a role does not allow is denied.
+// There are no deny rules, so order never matters. It does not know who holds
+// a role.
+package policy
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/autobutler-org/fob/internal/store"
+)
+
+// Verb is what a rule allows. Each verb includes the ones before it.
+type Verb int
+
+// The verbs.
+const (
+	// Check allows seeing names, metadata and history, but no value.
+	Check Verb = iota + 1
+	// Read allows reading values.
+	Read
+	// Write allows writing and deleting.
+	Write
+)
+
+// UnmarshalText implements encoding.TextUnmarshaler, for the config file.
+func (v *Verb) UnmarshalText(text []byte) error {
+	i := slices.Index([]string{"check", "read", "write"}, string(text))
+	if i < 0 {
+		return fmt.Errorf("can: %q is not check, read or write", text)
+	}
+	*v = Verb(i + 1)
+	return nil
+}
+
+// AnyProject is the only wildcard, and only a rule's project may be it.
+const AnyProject = "*"
+
+// Rule allows one verb on a project's environments.
+type Rule struct {
+	Project string `yaml:"project"`
+	// Env lists environments by name, so a new one is closed until it is
+	// added here.
+	Env []string `yaml:"env"`
+	// Secrets limits the rule to these secrets. Empty means all of them.
+	Secrets []string `yaml:"secrets"`
+	Can     Verb     `yaml:"can"`
+}
+
+// Role is a named set of rules.
+type Role struct {
+	Allow []Rule `yaml:"allow"`
+}
+
+// Can reports whether the role allows verb on a.
+func (r Role) Can(verb Verb, a store.Address) bool {
+	return slices.ContainsFunc(r.Allow, func(rule Rule) bool {
+		return rule.Can >= verb &&
+			(rule.Project == AnyProject || rule.Project == a.Project) &&
+			slices.Contains(rule.Env, a.Environment) &&
+			(len(rule.Secrets) == 0 || slices.Contains(rule.Secrets, a.Secret))
+	})
+}
+
+// Validate returns every mistake in the role.
+func (r Role) Validate() error {
+	var errs []error
+	for i, rule := range r.Allow {
+		fail := func(format string, args ...any) {
+			errs = append(errs, fmt.Errorf("allow[%d]: "+format, append([]any{i}, args...)...))
+		}
+		if rule.Project != AnyProject && !store.ValidName(rule.Project) {
+			fail("project %q is not a project name or \"*\"", rule.Project)
+		}
+		if rule.Can == 0 {
+			fail("can is required: check, read or write")
+		}
+		if len(rule.Env) == 0 {
+			fail("env is required: list each environment by name")
+		}
+		for _, env := range rule.Env {
+			if !store.ValidName(env) {
+				fail("env %q is not an environment name; there is no wildcard, so that a new environment starts closed", env)
+			}
+		}
+		for _, secret := range rule.Secrets {
+			if !store.ValidName(secret) {
+				fail("secrets: %q is not a secret name", secret)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

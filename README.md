@@ -13,9 +13,26 @@ A small, self-hosted secret store, meant to replace HashiCorp Vault. One binary,
 [issues](https://github.com/autobutler-org/fob/issues) hold the build order, and
 [docs/design.md](docs/design.md) says where the design is.
 
+## Use
+
+```sh
+export FOB_SERVER=https://fob.example.com FOB_PROJECT=quark
+export FOB_TOKEN=...            # `fob admin token` prints one where the server runs
+
+fob set db/dev                  # asks for the value, or reads it from standard input
+fob get db/dev
+fob get db/prod#password        # one field of a secret that has several
+fob history db/dev
+fob rollback db/dev
+fob doctor
+```
+
+[docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
+[docs/observability.md](docs/observability.md) what it reports.
+
 ## What the post-quantum claim covers
 
-This is what v1 is designed to do, not what runs today.
+Encrypted backups and OIDC login are designed and do not run yet.
 
 **Covered.** Fob requires hybrid post-quantum key exchange for client connections, uses AES-256 at rest, and encrypts
 backups to hybrid post-quantum recovery keys.
