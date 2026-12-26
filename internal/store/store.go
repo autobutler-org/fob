@@ -51,7 +51,7 @@ var (
 	ErrNoSessionKey = errors.New("the store has no session key: run `fob keys init` again to add one")
 	// ErrNoAuditKey is returned when the store was made by a release without
 	// an audit log.
-	ErrNoAuditKey = errors.New("the store has no audit key: run `fob keys init` again to add one")
+	ErrNoAuditKey = errors.New("the store has no audit key: if you have just upgraded from a release without an audit log, run `fob keys init` again to add one; otherwise someone removed it")
 	// ErrNoExpiry is returned for a write that needs an expiry date in the
 	// future and has none.
 	ErrNoExpiry = errors.New("it needs an expiry date in the future: pass --expires")

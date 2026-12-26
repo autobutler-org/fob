@@ -3,7 +3,7 @@
 -- lower than another's can still be committed after it.
 SELECT sqlc.embed(store), clock_timestamp()::timestamptz AS now, nextval('audit_entries_id_seq')::bigint AS id FROM store;
 
--- name: InsertAuditEntry :exec
+-- name: InsertAuditEntry :execrows
 INSERT INTO audit_entries (id, at, action, result, reason, method, subject, role, session, address, project, secret, environment, version, target, trace, mac)
 VALUES (@id, @at, @action, @result, @reason, @method, @subject, @role, @session, @address, @project, @secret, @environment, @version, @target, @trace, @mac);
 
@@ -52,6 +52,20 @@ SELECT * FROM audit_entries WHERE seal BETWEEN @first::bigint AND @last::bigint 
 
 -- name: ListUnsealedEntries :many
 SELECT * FROM audit_entries WHERE seal IS NULL AND id > @after ORDER BY id LIMIT @most::integer;
+
+-- name: FindUnreadable :one
+-- A row that Fob cannot have written and could not even read: a time without
+-- end or a missing value, from someone who dropped the constraints against it.
+SELECT problem::text FROM (
+    SELECT 0 AS place, 0::bigint AS n, 'the row of audit_state' AS problem FROM audit_state s WHERE NOT (isfinite(s.sealed_at) AND isfinite(s.expired_at))
+        OR (s.sealed, s.sealed_at, s.sealed_mac, s.expired, s.expired_at, s.expired_mac, s.mac) IS NOT NULL IS FALSE
+    UNION ALL
+    SELECT 1, l.number, 'seal ' || l.number FROM audit_seals l WHERE NOT isfinite(l.at)
+        OR (l.at, l.entries, l.mac) IS NOT NULL IS FALSE OR array_position(l.entries, NULL) IS NOT NULL
+    UNION ALL
+    SELECT 2, e.id, 'entry ' || e.id FROM audit_entries e WHERE NOT isfinite(e.at)
+        OR (e.at, e.action, e.result, e.reason, e.method, e.subject, e.role, e.session, e.address, e.project, e.secret, e.environment, e.version, e.target, e.trace, e.mac) IS NOT NULL IS FALSE
+) found ORDER BY place, n LIMIT 1;
 
 -- name: FindStraySeal :one
 -- A seal outside the chain.

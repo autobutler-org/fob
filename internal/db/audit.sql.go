@@ -102,6 +102,28 @@ func (q *Queries) FindStraySeal(ctx context.Context, arg FindStraySealParams) (i
 	return number, err
 }
 
+const findUnreadable = `-- name: FindUnreadable :one
+SELECT problem::text FROM (
+    SELECT 0 AS place, 0::bigint AS n, 'the row of audit_state' AS problem FROM audit_state s WHERE NOT (isfinite(s.sealed_at) AND isfinite(s.expired_at))
+        OR (s.sealed, s.sealed_at, s.sealed_mac, s.expired, s.expired_at, s.expired_mac, s.mac) IS NOT NULL IS FALSE
+    UNION ALL
+    SELECT 1, l.number, 'seal ' || l.number FROM audit_seals l WHERE NOT isfinite(l.at)
+        OR (l.at, l.entries, l.mac) IS NOT NULL IS FALSE OR array_position(l.entries, NULL) IS NOT NULL
+    UNION ALL
+    SELECT 2, e.id, 'entry ' || e.id FROM audit_entries e WHERE NOT isfinite(e.at)
+        OR (e.at, e.action, e.result, e.reason, e.method, e.subject, e.role, e.session, e.address, e.project, e.secret, e.environment, e.version, e.target, e.trace, e.mac) IS NOT NULL IS FALSE
+) found ORDER BY place, n LIMIT 1
+`
+
+// A row that Fob cannot have written and could not even read: a time without
+// end or a missing value, from someone who dropped the constraints against it.
+func (q *Queries) FindUnreadable(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, findUnreadable)
+	var problem string
+	err := row.Scan(&problem)
+	return problem, err
+}
+
 const hasAccount = `-- name: HasAccount :one
 SELECT EXISTS (SELECT FROM accounts WHERE username = $1)
 `
@@ -131,7 +153,7 @@ func (q *Queries) InitAuditState(ctx context.Context, arg InitAuditStateParams) 
 	return result.RowsAffected(), nil
 }
 
-const insertAuditEntry = `-- name: InsertAuditEntry :exec
+const insertAuditEntry = `-- name: InsertAuditEntry :execrows
 INSERT INTO audit_entries (id, at, action, result, reason, method, subject, role, session, address, project, secret, environment, version, target, trace, mac)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 `
@@ -156,8 +178,8 @@ type InsertAuditEntryParams struct {
 	Mac         []byte
 }
 
-func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryParams) error {
-	_, err := q.db.Exec(ctx, insertAuditEntry,
+func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAuditEntry,
 		arg.ID,
 		arg.At,
 		arg.Action,
@@ -176,7 +198,10 @@ func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryPara
 		arg.Trace,
 		arg.Mac,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertSeal = `-- name: InsertSeal :exec

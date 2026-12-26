@@ -1,9 +1,9 @@
 # The audit log
 
-Every request to a server leaves one entry: logins, denials, reads, checks, writes, deletes, shape changes and
+Every request to one of the API's routes leaves one entry: logins, denials, reads, checks, writes, deletes, shape changes and
 administration. The entry is written in the same transaction as what it describes. **If it cannot be written, the request
 fails and returns nothing.** The commands that work where the server runs, `fob admin`, `fob keys` and `fob audit`, leave
-one too when they succeed.
+one too when they succeed. Health checks, metrics and unknown addresses leave none.
 
 ```sh
 fob audit --config /etc/fob/config.yaml             # the newest 100 entries, newest first
@@ -34,8 +34,8 @@ because people sometimes type their password there.
 ## The copy
 
 Each server also prints its entries to standard output, one JSON line each with `"msg":"audit"`, after the transaction. Collect them
-somewhere that the people who run Postgres cannot change. A server that is killed at the wrong moment may not print an
-entry that is in the database. The copy is not sent through OpenTelemetry, and turning telemetry off changes nothing in
+somewhere that the people who run Postgres cannot change. A server that is killed, or loses its database or its client, in the middle of a
+commit may not print an entry that is in the database. The copy is not sent through OpenTelemetry, and turning telemetry off changes nothing in
 the log.
 
 ## What is detected
@@ -52,15 +52,23 @@ It does not find:
 
 - **An entry that was removed before it was sealed.** That leaves only a gap in the numbers, as a failed transaction does.
   Compare with the copy. `fob.audit.unsealed.age` says how long entries wait.
-- An old copy of the whole database put in place of the current one. The copy has the entries that are missing then.
+- **Older rows put back.** Someone who can write to the database, and who kept a copy of the `audit_state` row, can put it back
+  and remove or replace what was sealed since. A server's own database role is enough for that. Nothing inside a
+  database can prove that it is the newest version of itself, so compare the copy: every entry in it that has not expired
+  must be in the log.
+- A log that someone removed together with its key. Servers then say that the store has no audit key. After the first
+  upgrade that is a sign of tampering, and `fob keys init` would begin an empty log.
 - Anything done by someone who has the root key and can write to the database. They can make valid entries.
 
+Nothing checks the whole log by itself: run `fob audit --verify` on a schedule. Sealing goes on after an entry or a seal
+was changed, so later entries are protected.
+
 Servers that connect with [a database role of their own](server.md#the-servers-database-role) can add, seal and expire
-entries and cannot change one.
+entries and cannot change what one says.
 
 ## Retention
 
 Seals older than `audit_retention_days`, 365 unless the config says otherwise, are deleted with their entries. The signed row then says which seal was the
 last to expire, so the rest still verifies and `--verify` prints how far back the log goes. A server checks what it is about
-to delete, and deletes and seals nothing more once it finds tampering. All servers should have the same setting: the
+to delete. If that was tampered with, it keeps it and logs an error. All servers should have the same setting: the
 shortest one counts.

@@ -70,8 +70,9 @@ probe `/v1/fob/health` from outside as well.
 A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying
 above zero means the pool is full.
 
-Alert on any `fob.audit.write.failures`, and on `fob.audit.unsealed.age` over a minute: no server can seal the audit log,
-or one found that it was tampered with and logged that.
+Alert on any `fob.audit.write.failures`, and on `fob.audit.unsealed.age` over a minute: no server can seal the audit log.
+A server that comes across tampering logs the error `the audit log was tampered with`. Alert on that too, and run
+[`fob audit --verify`](audit.md) on a schedule, because servers do not check the whole log.
 
 ## Health endpoints
 

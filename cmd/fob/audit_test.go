@@ -51,6 +51,7 @@ func TestAudit(t *testing.T) {
 	}
 	expect(t, 1, "was changed", "audit", "--config", in.config, "--verify")
 	expect(t, 0, "CHANGED", "audit", "--config", in.config)
+	expect(t, 0, "fault (tampered)", "audit", "--config", in.config)
 }
 
 func TestServersOwnRole(t *testing.T) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -58,11 +59,19 @@ problem if there is one. docs/audit.md says what this can and cannot detect.`,
 }
 
 func verifyAudit(ctx context.Context, s streams, st *store.Store, asJSON bool) error {
-	if err := st.Record(ctx, store.Operator("audit.verify")); err != nil {
+	found, err := st.VerifyAudit(ctx)
+	_, changed := errors.AsType[*store.TamperError](err)
+	if err != nil && !changed {
 		return err
 	}
-	found, err := st.VerifyAudit(ctx)
-	if err != nil {
+	entry := store.Operator("audit.verify")
+	if changed {
+		entry.Result, entry.Reason = "fault", "tampered"
+	}
+	if recordErr := st.Record(ctx, entry); recordErr != nil {
+		return errors.Join(err, recordErr)
+	}
+	if changed {
 		return fmt.Errorf("%w\nCheck who can write to the database, and compare with the copy in the servers' output", err)
 	}
 	if asJSON {

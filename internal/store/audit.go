@@ -156,12 +156,16 @@ func (s *Store) record(ctx context.Context, q *db.Queries, e *Entry) error {
 		return fail(err)
 	}
 	e.ID, e.Time = begun.ID, begun.Now
-	if err := q.InsertAuditEntry(ctx, db.InsertAuditEntryParams{
+	n, err := q.InsertAuditEntry(ctx, db.InsertAuditEntryParams{
 		ID: e.ID, At: e.Time, Action: e.Action, Result: e.Result, Reason: e.Reason, Method: e.Method, Subject: e.Subject, Role: e.Role,
 		Session: e.Session, Address: e.Address, Project: e.Project, Secret: e.Secret, Environment: e.Environment, Version: e.Version,
 		Target: e.Target, Trace: e.Trace, Mac: auditKey{key, begun.Store.ID}.entry(*e),
-	}); err != nil {
+	})
+	if err != nil {
 		return fail(err)
+	}
+	if n != 1 {
+		return fail(errors.New("the database did not keep the entry: look for a trigger or a rule on audit_entries"))
 	}
 	return nil
 }
@@ -238,12 +242,14 @@ const (
 // server is doing that or did within every. Then it deletes the seals older
 // than keep, with their entries, if keep is not 0. Requests never wait for it.
 //
-// It returns a *TamperError, and seals or deletes nothing more, if what it
-// builds on was changed.
+// It returns a *TamperError if the row of audit_state was changed, and then does
+// nothing, or if a seal that should expire was, and then keeps it. It does not
+// look at other seals: VerifyAudit does.
 func (s *Store) SealAudit(ctx context.Context, every, keep time.Duration) error {
 	for step, more := range []func(context.Context, *db.Queries, *auditLease) (bool, error){
 		func(ctx context.Context, q *db.Queries, l *auditLease) (bool, error) {
-			if l.now.Sub(l.state.SealedAt) < every && l.state.Sealed > 0 {
+			// A negative age means that the database's clock was set back.
+			if age := l.now.Sub(l.state.SealedAt); age >= 0 && age < every && l.state.Sealed > 0 {
 				return false, nil
 			}
 			every = 0 // the rest of the backlog follows at once
@@ -453,6 +459,11 @@ func (s *Store) VerifyAudit(ctx context.Context) (found AuditSummary, err error)
 }
 
 func (s *Store) verifyAudit(ctx context.Context, q *db.Queries) (found AuditSummary, err error) {
+	if row, err := q.FindUnreadable(ctx); err == nil {
+		return found, tampered("%s was changed", row)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return found, err
+	}
 	row, err := q.ReadAuditState(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return found, errStateGone

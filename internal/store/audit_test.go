@@ -80,6 +80,12 @@ func TestNoActionWithoutItsEntry(t *testing.T) {
 		t.Errorf("entry = %+v, want %+v", got, want)
 	}
 
+	exec(t, pool, `CREATE FUNCTION swallow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'`)
+	exec(t, pool, `CREATE TRIGGER swallow BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION swallow()`)
+	if err := write("swallowed"); !errors.Is(err, store.ErrAudit) {
+		t.Errorf("a write whose entry the database dropped = %v", err)
+	}
+	exec(t, pool, `DROP TRIGGER swallow ON audit_entries`)
 	exec(t, pool, `ALTER TABLE audit_entries RENAME TO gone`)
 	if err := write("second"); !errors.Is(err, store.ErrAudit) {
 		t.Errorf("a write without an audit log = %v", err)
@@ -167,6 +173,16 @@ func TestVerifyNamesTheFirstProblem(t *testing.T) {
 	} {
 		tests = append(tests, tampering{"edit " + column, fmt.Sprintf(`UPDATE audit_entries SET %s = %s WHERE id = %d`, column, value, third), fmt.Sprintf("entry %d was changed", third)})
 	}
+	loosen := `ALTER TABLE audit_entries DROP CONSTRAINT audit_entries_at_check, ALTER subject DROP NOT NULL;
+		ALTER TABLE audit_seals DROP CONSTRAINT audit_seals_at_check, DROP CONSTRAINT audit_seals_entries_check;
+		ALTER TABLE audit_state DROP CONSTRAINT audit_state_sealed_at_check; `
+	tests = append(tests,
+		tampering{"an entry from the end of time", loosen + fmt.Sprintf(`UPDATE audit_entries SET at = 'infinity' WHERE id = %d`, third), fmt.Sprintf("entry %d was changed", third)},
+		tampering{"an entry by nobody", loosen + fmt.Sprintf(`UPDATE audit_entries SET subject = NULL WHERE id = %d`, third), fmt.Sprintf("entry %d was changed", third)},
+		tampering{"a seal from the end of time", loosen + `UPDATE audit_seals SET at = 'infinity' WHERE number = 3`, "seal 3 was changed"},
+		tampering{"a seal of nothing", loosen + `UPDATE audit_seals SET entries = array_append(entries, NULL) WHERE number = 3`, "seal 3 was changed"},
+		tampering{"a state from the end of time", loosen + `UPDATE audit_state SET sealed_at = 'infinity'`, "audit_state was changed"},
+	)
 	tests = append(tests, tampering{"edit an entry with no seal", `UPDATE audit_entries SET subject = 'x' WHERE seal IS NULL`, "was changed"})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -248,9 +264,13 @@ func TestEveryEntryIsInOneSeal(t *testing.T) {
 	writers.Wait()
 	stop()
 	sealers.Wait()
-	seal(t, a, 0)
 
+	// Postgres may take a moment to notice that a sealer is gone, and to give
+	// its lease to the next.
 	got := verify(t, a)
+	for deadline := time.Now().Add(40 * time.Second); got.Unsealed > 0 && time.Now().Before(deadline); got = verify(t, a) {
+		seal(t, a, 0)
+	}
 	if got.Entries < total || got.Unsealed != 0 {
 		t.Errorf("%+v, want all of %d entries sealed", got, total)
 	}

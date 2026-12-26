@@ -63,6 +63,12 @@ doctor --config` prints a note while the servers can still change the log.
    nothing. **A server from before the audit log needs this**: the new one does not start without the log's key.
 3. Restart the servers one at a time. What the old ones do until then is not in the audit log.
 
+After step 2, do not run `fob keys reroot` from the older release: it leaves out the keys it does not know, and the servers
+could not open the store. If that happened, run it again to go back to the old root key.
+
+Every refused request is written to the audit log, also those of strangers without a token. Limit the rate of requests in front of
+the servers, and watch the free space of the database: **when an entry cannot be written, nothing is served.**
+
 ## Roles
 
 | `can` | Allows |
