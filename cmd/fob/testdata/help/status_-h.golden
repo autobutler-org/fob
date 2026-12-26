@@ -1,0 +1,32 @@
+$ fob status -h
+exit 0
+--- stdout
+usage: fob status [flags]
+
+Print every secret of the project by environment, as far as your role may see.
+No value is shown.
+
+  set          every declared field has a value
+  unset        it has no value
+  incomplete   some declared fields have no value
+  expires in   it stops working within 30 days, or has already
+  stale        its rotation is overdue
+  n/a          fob.yaml says this environment has no use for it
+
+Flags:
+  --json
+      print JSON
+  --project PROJECT
+      the project, in place of the one in fob.yaml
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project, in place of the one in fob.yaml.
+--- stderr

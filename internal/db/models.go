@@ -59,12 +59,25 @@ type AuditState struct {
 	Mac        []byte
 }
 
+type Job struct {
+	Name  string
+	RanAt time.Time
+}
+
 type LoginLimit struct {
 	Key      []byte
 	Account  []byte
 	Failures int32
 	Since    time.Time
 	NextAt   time.Time
+}
+
+type Preview struct {
+	Project     string
+	Environment string
+	Source      string
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
 }
 
 type Secret struct {
@@ -75,6 +88,14 @@ type Secret struct {
 	Metadata         []byte
 	MetadataRevision int64
 	CreatedAt        time.Time
+}
+
+type SecretRead struct {
+	Project     string
+	Secret      string
+	Environment string
+	Reader      string
+	ReadAt      time.Time
 }
 
 type SecretVersion struct {

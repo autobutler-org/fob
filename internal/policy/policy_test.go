@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/autobutler-org/fob/internal/policy"
@@ -77,5 +78,26 @@ func TestMatches(t *testing.T) {
 	}
 	if (policy.Role{}).Matches("", nil) || (policy.Role{Issuer: "github"}).Matches("github", nil) {
 		t.Error("a role with no claims matched")
+	}
+}
+
+func TestPreviews(t *testing.T) {
+	at := func(env string) store.Address { return store.Address{Project: "quark", Secret: "db", Environment: env} }
+	named := policy.Role{Allow: []policy.Rule{{Project: "*", Env: []string{"dev", "prod"}, Can: policy.Write}}}
+	if named.Can(policy.Check, at("preview-1")) {
+		t.Error("a rule for named environments covers a preview")
+	}
+	group := policy.Role{Allow: []policy.Rule{{Project: "*", Env: []string{"previews"}, Can: policy.Write}}}
+	if !group.Can(policy.Write, at("preview-1")) || group.Can(policy.Check, at("dev")) {
+		t.Error("the group previews is not exactly the previews")
+	}
+	some := policy.Role{Allow: []policy.Rule{{Project: "*", Env: []string{"previews"}, Secrets: []string{"db"}, Can: policy.Write}}}
+	everything := store.Address{Project: "quark", Environment: "preview-1"}
+	if !group.Can(policy.Write, everything) || some.Can(policy.Write, everything) {
+		t.Error("an address without a secret does not stand for all of them")
+	}
+	one := policy.Role{Allow: []policy.Rule{{Project: "*", Env: []string{"preview-1"}, Can: policy.Write}}}
+	if err := one.Validate(); err == nil || !strings.Contains(err.Error(), "previews") {
+		t.Errorf("a rule that names one preview = %v", err)
 	}
 }

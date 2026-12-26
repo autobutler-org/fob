@@ -43,7 +43,7 @@ func TestKeysLifecycle(t *testing.T) {
 	root, next, stray := filepath.Join(dir, "root.key"), filepath.Join(dir, "next.key"), filepath.Join(dir, "stray.key")
 
 	expect(t, 1, "fob migrate", "keys", "init", "--root-key-file", root)
-	expect(t, 0, "at version 5", "migrate")
+	expect(t, 0, "at version 6", "migrate")
 	expect(t, 0, "Applied 0 migrations", "migrate")
 	expect(t, 1, "fob keys init", "keys", "rotate", "--root-key-file", root)
 	expect(t, 0, "Created the store", "keys", "init", "--root-key-file", root)

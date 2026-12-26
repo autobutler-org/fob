@@ -56,7 +56,8 @@ type Entry struct {
 	// Version is the version read or written, or the revision of metadata or a
 	// shape. It is 0 where there is none.
 	Version int64 `json:"version,omitempty"`
-	// Target is the account or session that an administrator acted on.
+	// Target is the account or session that an administrator acted on, the
+	// environment a preview follows, or the present name of a renamed secret.
 	Target string `json:"target,omitempty"`
 	Trace  string `json:"trace_id,omitempty"`
 

@@ -1,0 +1,24 @@
+$ fob env ls -h
+exit 0
+--- stdout
+usage: fob env ls [flags]
+
+List the environments that your role may see something in.
+
+Flags:
+  --json
+      print JSON
+  --project PROJECT
+      the project, in place of the one in fob.yaml
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project, in place of the one in fob.yaml.
+--- stderr

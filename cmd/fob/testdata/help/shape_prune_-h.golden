@@ -1,0 +1,31 @@
+$ fob shape prune -h
+exit 0
+--- stdout
+usage: fob shape prune [flags]
+
+Delete the retired secrets of the project, and the old names of renamed ones, that
+nobody has read for 7 days. Their values are erased in every environment and
+cannot be recovered. The others stay, and the last reader of each is shown.
+
+It needs 'shape: full' in your role. Deleting a secret here does not revoke it at
+the service it is for.
+
+Flags:
+  --json
+      print JSON
+  --project PROJECT
+      the project, in place of the one in fob.yaml
+  --yes
+      do not ask first
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project, in place of the one in fob.yaml.
+--- stderr

@@ -149,6 +149,9 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	var running sync.WaitGroup
 	running.Go(func() { failed <- servers[0].ServeTLS(api, "", "") })
 	running.Go(func() { failed <- servers[1].Serve(metrics) })
+	working, stopWork := context.WithCancel(ctx)
+	defer stopWork()
+	running.Go(func() { s.work(working, log) })
 	log.Info("serving", "address", api.Addr().String(), "metrics_address", metrics.Addr().String())
 	ready(api.Addr())
 
@@ -159,6 +162,7 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 		err = fmt.Errorf("serve: %w", err)
 	}
 	s.stopping.Store(true)
+	stopWork()
 	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
 	defer cancel()
 	for _, srv := range servers {

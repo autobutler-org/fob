@@ -20,9 +20,9 @@ func trustCommand() command {
 	return command{
 		name: name, summary: "Approve what fob.yaml asks for.",
 		about: `Show the server, project, secrets, variables and files of the nearest fob.yaml,
-and ask whether your login may be used for them. 'fob run', 'fob export' and
-'fob shape apply' ask the same on a terminal. If any of it changes, they show
-the difference and ask again. Without a terminal they stop.
+and ask whether your login may be used for them. Every command that uses the file
+asks the same on a terminal. If any of it changes, it shows the difference and
+asks again. Without a terminal it stops.
 
 An approval is for one directory and one server. A job or a pod that logs in
 with 'fob login --role' needs none. No value is read.`,

@@ -31,11 +31,11 @@ internal/server/    HTTP routes, listeners, health and shutdown; asks policy, ca
 internal/client/    the CLI's side of the API; no telemetry
 internal/db/        pgx pool, embedded numbered migrations (migrations/), sqlc output (generated); no rules, no plaintext
 internal/db/dbtest/ a Postgres schema per test, and pools that stand in for servers
-internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, the audit log and its seals, and
-                    changing the KEK and root key
+internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, the audit log and its seals,
+                    previews, last reads, pruning, comparing values, and changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
-docs/               manifest.md (fob.yaml and the shape); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
+docs/               manifest.md (fob.yaml, the shape, status and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
 .github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, make check, govulncheck), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
@@ -61,11 +61,15 @@ Two rules in `internal/store` keep servers from crossing each other. Keep them w
 
 - Every write locks the `store` row `FOR SHARE` first, and every key change locks it `FOR UPDATE` first. Then lock the
   project's `shapes` row (`FOR SHARE` for a write, `FOR UPDATE` for an apply), then the `secrets` row. Always in that order.
+  Recording a read is the one exception: it has a table of its own, so that reads never wait for writes.
 - Every read gets the wrapped KEK in the same statement as the row it wraps.
 
 Everything a caller asks for goes through `store.Do`, `Start` or `Record`, which write its entry of the audit log in the
 same transaction. Nothing may leave the server or the CLI before they succeed. A new table needs a grant in
 `internal/db/grant.go`.
+
+Work in the background (`internal/server/environments.go`) runs on every server. Make each piece safe to try from all of
+them at once: claim it and finish it in one transaction, by the database's clock.
 
 Migrations are forward only. A server of the previous release may still be running when one is applied, so a migration
 must not break it: add first, remove in a later release.
@@ -82,6 +86,9 @@ must not break it: add first, remove in a later release.
 - A new route goes into `routes()` in `internal/server/api.go`, with the word the audit log has for it. `TestCanaries`
   and `TestEveryRequestHasOneEntry` then drive it; give it a marker for every new input.
 - The copy of the audit log on standard output has names in it, so it goes through `Unexported()` and nothing else does.
+- Whether an environment is a preview is decided by its name (`shape.IsPreview`), and where a renamed secret's values are
+  by the encrypted shape. Never decide access by a plain row in the database: it is not authenticated.
+- Never compare values, or let an answer depend on it, for a caller who may not write the protected environment.
 - A caller who may not see a secret gets the same answer whether or not it exists.
 
 ## Go conventions

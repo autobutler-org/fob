@@ -372,7 +372,7 @@ func TestCanaries(t *testing.T) {
 	site.useDatabase(t, parsed.String())
 	w := site.withWorkloads(t)
 	site.cfg.Roles["canary-role"] = policy.Role{
-		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}), Accounts: true,
+		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}, policy.Rule{Project: "*", Env: []string{"previews"}, Can: policy.Write}), Accounts: true,
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
 	s := site.start(t)
@@ -402,7 +402,7 @@ func TestCanaries(t *testing.T) {
 	badJWT := signed(map[string]any{"aud": "canary-audience"})
 	markers := []string{
 		"canary-repository", "canary-run", "canary-sub", "canary-actor", "canary-github-environment", "canary-kid", "canary-audience", "canary-workload",
-		"canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
+		"preview-canary", "canary-source", "canary-ttl", "canary-renamed", "canary-excuse", "canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
 		"canary-host", hostJWT, longJWT, w.web1.ID, site.cfg.Issuers["web1"].HostKey, "demo-web1",
 		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
@@ -430,7 +430,7 @@ func TestCanaries(t *testing.T) {
 	}
 	good := `{` + declare(`{"canary-field":"string"}`) + `,"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
 		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough",
-		"role":"demo/deploy/prod","jwt":"` + jwt + `"}`
+		"role":"demo/deploy/prod","jwt":"` + jwt + `","name":"preview-canary","from":"dev","ttl":"1d","copy":true}`
 	// Every way a login can go, some of them over the limit.
 	for _, body := range []string{
 		`{"username":"canary-user","password":"canary-password-1"}`,
@@ -500,10 +500,33 @@ func TestCanaries(t *testing.T) {
 	expect(200, applyRoute, token, `{"shape":{"environments":{"dev":{}}}}`)
 	expect(422, write, token, good)
 	expect(200, applyRoute, token, good)
+	// Environments, a rename, a prune, and a value that two environments share.
+	const createRoute, pruneRoute = "POST /v1/fob/projects/{project}/environments", "POST /v1/fob/projects/{project}/shape/prune"
+	expect(200, write, token, good)
+	expect(200, createRoute, token, good)
+	expect(409, createRoute, token, good)
+	expect(400, createRoute, token, `{"name":"preview-canary","from":"dev","ttl":"canary-ttl"}`)
+	expect(403, createRoute, token, `{"name":"preview-canary","from":"canary-source","ttl":"1d"}`)
+	s.want(t, 200, "GET", "/v1/secret/data/canary-project/canary-secret/preview-canary", token, "")
+	s.want(t, 204, "DELETE", "/v1/fob/projects/canary-project/environments/preview-canary", token, "")
+	expect(200, createRoute, token, good) // stays, to be counted
+	renamed := func(old string) string {
+		return `{"shape":{"environments":{"dev":{},"prod":{"protected":true}},"secrets":{"canary-renamed":{` + old + `"fields":{"canary-field":"string"}}}}}`
+	}
+	expect(200, applyRoute, token, renamed(`"renamed_from":"canary-secret",`))
+	expect(200, "GET /v1/secret/data/{project}/{secret}/{environment}", token, "")
+	expect(422, write, token, good)
+	expect(200, pruneRoute, token, "")
+	if got := s.want(t, 200, "POST", "/v1/secret/data/canary-project/canary-renamed/prod", token, `{"data":{"canary-field":"canary-value"}}`); !strings.Contains(got.body, "warnings") {
+		t.Errorf("a shared value: %s", got.body)
+	}
+	expect(200, "GET /v1/fob/projects/{project}/shape", token, "")
+	expect(200, applyRoute, token, renamed(`"same_value_ok":"canary-excuse",`))
+	expect(200, applyRoute, token, good)
 	eventually(t, "the secrets to be counted", func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return c.saw("fob.secret.states", "fob.environment", "dev") && c.saw("fob.secret.states", "fob.environment", "other") && c.saw("fob.secret.states", "fob.secret.state", "n/a")
+		return c.saw("fob.secret.states", "fob.environment", "dev") && c.saw("fob.secret.states", "fob.environment", "other") && c.saw("fob.secret.states", "fob.environment", "previews") && c.saw("fob.secret.states", "fob.secret.state", "n/a")
 	})
 	everyRoute(token, good)
 	everyRoute(token, `{"data":{"canary field":"canary-value"},"custom_metadata":{"canary key":"canary-metadata"}}`)
@@ -572,15 +595,17 @@ func TestCanaries(t *testing.T) {
 		}
 	}
 	for _, metric := range []string{"fob.operations", "fob.operation.duration"} {
-		if !c.saw(metric, "fob.operation", "shape") {
-			t.Errorf("%s has no operation shape", metric)
+		for _, operation := range []string{"shape", "environment"} {
+			if !c.saw(metric, "fob.operation", operation) {
+				t.Errorf("%s has no operation %s", metric, operation)
+			}
 		}
 	}
 	assertNoMarkers(t, places, markers)
 
 	// The audit log says who did what to which secret, and nothing else.
 	names := []string{
-		"canary-repository", "canary-run", "canary-secret", "canary-project", "canary-adder", "canary-identity", "canary-role", "canary-user", "canary-login", "canary-path",
+		"canary-repository", "canary-run", "canary-renamed", "preview-canary", "canary-secret", "canary-project", "canary-adder", "canary-identity", "canary-role", "canary-user", "canary-login", "canary-path",
 		"demo-web1", w.web1.ID,
 	}
 	for _, name := range names {

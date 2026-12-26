@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
+	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/jackc/pgx/v5"
 )
@@ -21,21 +23,73 @@ const maxShapeSize = 256 << 10
 // ErrShapeMisfit is returned for a shape that a stored value does not fit.
 var ErrShapeMisfit = errors.New("a stored value does not fit the new declaration: write a value that does first, or declare a new secret")
 
-// Shape is a project's registered shape, and which secrets have a value.
+// ErrNewNameTaken is returned for a rename to a name that has a value of its own
+// where the old one has one too.
+var ErrNewNameTaken = errors.New("the new name of a secret has a value already: delete it with `fob rm`, then apply again")
+
+// Shape is a project's registered shape, its preview environments, and which
+// secrets have a value.
 type Shape struct {
 	shape.Registered
 	Revision int64
-	// fields is how many declared fields each current version has.
-	fields map[Address]int
+	Previews map[string]Preview
+	current  map[Address]shape.Value
 }
 
-// Status returns the status of a declared secret in one environment.
-func (s Shape) Status(a Address) shape.Status {
-	n, ok := s.fields[a]
-	if !ok {
-		n = -1
+// markers returns the environment whose not_applicable markers count in env.
+func (s Shape) markers(env string) string {
+	if p, ok := s.Previews[env]; ok {
+		return p.From
 	}
-	return s.Registered.Status(a.Secret, a.Environment, n)
+	return env
+}
+
+// Status returns the status of a declared secret in one environment. due is when
+// it expires, or when its rotation was due.
+func (s Shape) Status(a Address) (status shape.Status, due time.Time) {
+	from := a
+	from.Secret, _ = s.Resolve(a.Secret)
+	var value *shape.Value
+	if v, ok := s.current[from]; ok {
+		value = &v
+	}
+	return s.Registered.Status(a.Secret, s.markers(a.Environment), value, time.Now())
+}
+
+// Declares reports whether a may be written.
+func (s Shape) Declares(a Address) bool {
+	_, err := s.Writable(a.Secret, s.markers(a.Environment))
+	return err == nil
+}
+
+// Resolve returns the address that has the values of a, which is another one
+// after a rename. With pending set, the caller must check that whoever asks may
+// use that one too: anyone who may add to the shape can propose a rename.
+//
+// The names come from the encrypted shape. So someone who can only write to the
+// database cannot make one name read as another.
+func (s *Store) Resolve(ctx context.Context, a Address) (at Address, pending bool, err error) {
+	if err := a.validate(); err != nil {
+		return a, false, err
+	}
+	rows, err := s.queries().ReadShapes(ctx, a.Project)
+	if err != nil {
+		return a, false, fmt.Errorf("read shape: %w", err)
+	}
+	if len(rows) == 0 {
+		return a, false, nil
+	}
+	k, err := s.openKEK(rows[0].Store)
+	if err != nil {
+		return a, false, err
+	}
+	registered, err := openShape(k, a.Project, rows[0].Shape.Revision, rows[0].Shape.Shape)
+	if err != nil {
+		return a, false, err
+	}
+	at = a
+	at.Secret, pending = registered.Resolve(a.Secret)
+	return at, pending, nil
 }
 
 // Shape returns a project's registered shape, or ErrNotFound.
@@ -64,13 +118,29 @@ func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, e
 	if err != nil {
 		return nil, fmt.Errorf("read shapes: %w", err)
 	}
-	counts, err := q.CountFields(ctx, project)
+	versions, err := q.DescribeCurrent(ctx, project)
 	if err != nil {
-		return nil, fmt.Errorf("count fields: %w", err)
+		return nil, fmt.Errorf("describe versions: %w", err)
 	}
-	fields := make(map[Address]int, len(counts))
-	for _, c := range counts {
-		fields[Address{c.Project, c.Secret, c.Environment}] = int(c.FieldCount)
+	current := make(map[Address]shape.Value, len(versions))
+	var k kek
+	for _, v := range versions {
+		if k.id != v.Store.KekID { // one statement, so it is the same for all
+			if k, err = s.openKEK(v.Store); err != nil {
+				return nil, err
+			}
+		}
+		a := Address{v.Project, v.Secret, v.Environment}
+		metadata, err := openMetadata(k, a, v.Metadata, v.MetadataRevision)
+		if err != nil {
+			return nil, err
+		}
+		expires, _ := parseDate(metadata[ExpiresAt])
+		current[a] = shape.Value{Fields: int(v.FieldCount), Created: v.CreatedAt, Expires: expires}
+	}
+	previews, err := q.ListPreviews(ctx, project)
+	if err != nil {
+		return nil, fmt.Errorf("list previews: %w", err)
 	}
 	all := make(map[string]Shape, len(rows))
 	for _, r := range rows {
@@ -82,7 +152,12 @@ func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, e
 		if err != nil {
 			return nil, err
 		}
-		all[r.Shape.Project] = Shape{registered, r.Shape.Revision, fields}
+		all[r.Shape.Project] = Shape{registered, r.Shape.Revision, map[string]Preview{}, current}
+	}
+	for _, p := range previews {
+		if found, ok := all[p.Project]; ok {
+			found.Previews[p.Environment] = Preview{p.Source, p.ExpiresAt}
+		}
 	}
 	return all, nil
 }
@@ -93,6 +168,9 @@ func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, e
 // A declaration that full makes active or changes must fit every current value.
 // Without full the values are not compared, since that would tell someone who
 // may only add names what kind of value an environment holds.
+//
+// A rename gives the new name a copy of every current value of the old one, in
+// the same transaction. After it the old name has no values of its own.
 func (s *Store) ApplyShape(ctx context.Context, project string, declared shape.Shape, commit string, full bool) (shape.Changes, error) {
 	if !ValidName(project) {
 		return shape.Changes{}, fmt.Errorf("%w project name %q", ErrInvalid, project)
@@ -115,6 +193,13 @@ func (s *Store) ApplyShape(ctx context.Context, project string, declared shape.S
 			return err
 		}
 		changes = made
+		for name, from := range made.Renamed {
+			// What an old name had before it became one is out of date.
+			replace := old.Secrets[name].RenamedTo != ""
+			if err := moveValues(ctx, q, k, project, from, name, replace); err != nil {
+				return err
+			}
+		}
 		if err := fit(ctx, q, k, project, old, next, full); err != nil {
 			return err
 		}
@@ -126,23 +211,103 @@ func (s *Store) ApplyShape(ctx context.Context, project string, declared shape.S
 		if err != nil {
 			return err
 		}
-		if len(after) > maxShapeSize {
-			return fmt.Errorf("%w shape: %d bytes is over the limit of %d", ErrInvalid, len(after), maxShapeSize)
-		}
 		if string(before) == string(after) {
 			return nil
 		}
-		revision := row.Revision + 1
-		sealed, err := envelope.Seal(k.key, k.bind(envelope.PurposeShape, Address{Project: project}, revision), after)
-		if err != nil {
-			return err
-		}
-		return q.SetShape(ctx, db.SetShapeParams{Revision: revision, Shape: sealed, Project: project})
+		return saveShape(ctx, q, k, project, row.Revision+1, after)
 	})
 	if err != nil {
 		return shape.Changes{}, fmt.Errorf("apply the shape of %s: %w", project, err)
 	}
 	return changes, nil
+}
+
+func saveShape(ctx context.Context, q *db.Queries, k kek, project string, revision int64, plaintext []byte) error {
+	if len(plaintext) > maxShapeSize {
+		return fmt.Errorf("%w shape: %d bytes is over the limit of %d", ErrInvalid, len(plaintext), maxShapeSize)
+	}
+	sealed, err := envelope.Seal(k.key, k.bind(envelope.PurposeShape, Address{Project: project}, revision), plaintext)
+	if err != nil {
+		return err
+	}
+	return q.SetShape(ctx, db.SetShapeParams{Revision: revision, Shape: sealed, Project: project})
+}
+
+// moveValues gives the secret to the current values of from, in every
+// environment. With replace, those of to are out of date and make way.
+func moveValues(ctx context.Context, q *db.Queries, k kek, project, from, to string, replace bool) error {
+	rows, err := q.ListCurrent(ctx, db.ListCurrentParams{Project: project, Secrets: []string{from, to}})
+	if err != nil {
+		return err
+	}
+	old, taken := map[string]db.SecretVersion{}, map[string]bool{}
+	for _, r := range rows {
+		if r.Secret == from {
+			old[r.Environment] = r
+		} else {
+			taken[r.Environment] = true
+		}
+	}
+	for env := range taken {
+		a := Address{project, to, env}
+		if _, both := old[env]; both && !replace {
+			return fmt.Errorf("%s: %w", a, ErrNewNameTaken)
+		}
+		if !replace {
+			continue
+		}
+		if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
+			return err
+		}
+		if err := q.SkipVersion(ctx, db.SkipVersionParams(a)); err != nil {
+			return err
+		}
+	}
+	for env, v := range old {
+		if err := copyValue(ctx, q, k, v, Address{project, to, env}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyValue makes the content of v, and the metadata of its secret, the current
+// one of to. It is encrypted again, because the address is part of the binding.
+// The caller holds the project's shape FOR UPDATE.
+func copyValue(ctx context.Context, q *db.Queries, k kek, v db.SecretVersion, to Address) error {
+	from := Address{v.Project, v.Secret, v.Environment}
+	version, err := openVersion(k, from, v)
+	if err != nil {
+		return err
+	}
+	source, err := q.LockSecret(ctx, db.LockSecretParams(from))
+	if err != nil {
+		return err
+	}
+	metadata, err := openMetadata(k, from, source.Metadata, source.MetadataRevision)
+	if err != nil {
+		return err
+	}
+	return insertNew(ctx, q, k, to, version.Fields, metadata, &v.CreatedAt)
+}
+
+// insertNew writes a version and all the metadata of a, whatever is there.
+func insertNew(ctx context.Context, q *db.Queries, k kek, a Address, fields map[string]redact.Value, metadata map[string]string, created *time.Time) error {
+	plaintext, err := encodeFields(fields)
+	if err != nil {
+		return err
+	}
+	if err := q.EnsureSecret(ctx, db.EnsureSecretParams(a)); err != nil {
+		return err
+	}
+	row, err := q.LockSecret(ctx, db.LockSecretParams(a))
+	if err != nil {
+		return err
+	}
+	if err := insertVersion(ctx, q, k, a, row.LatestVersion+1, plaintext, len(fields), created); err != nil {
+		return err
+	}
+	return setMetadata(ctx, q, k, a, metadata, row.MetadataRevision+1)
 }
 
 // fit counts the declared fields in the current values of each secret whose
@@ -190,19 +355,37 @@ func fit(ctx context.Context, q *db.Queries, k kek, project string, old, next sh
 // writable returns the declaration of a, and holds the shape until the write
 // commits.
 func writable(ctx context.Context, q *db.Queries, k kek, a Address) (shape.Secret, error) {
-	row, err := q.LockShapeForWrite(ctx, a.Project)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return shape.Secret{}, err
-	}
-	registered, err := openShape(k, a.Project, row.Revision, row.Shape)
+	registered, err := lockShape(ctx, q, k, a.Project)
 	if err != nil {
 		return shape.Secret{}, err
 	}
-	declared, err := registered.Writable(a.Secret, a.Environment)
+	env := a.Environment
+	if shape.IsPreview(env) {
+		// Whoever deletes it waits for the shape, so it stays until the commit.
+		p, err := q.ReadPreview(ctx, db.ReadPreviewParams{Project: a.Project, Environment: env})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return shape.Secret{}, fmt.Errorf("%s: %w", a, ErrNoPreview)
+		}
+		if err != nil {
+			return shape.Secret{}, err
+		}
+		env = p.Source
+	}
+	declared, err := registered.Writable(a.Secret, env)
 	if err != nil {
 		return shape.Secret{}, fmt.Errorf("%s: %w", a, err)
 	}
 	return declared, nil
+}
+
+// lockShape returns a project's shape and holds it FOR SHARE until the write
+// commits.
+func lockShape(ctx context.Context, q *db.Queries, k kek, project string) (shape.Registered, error) {
+	row, err := q.LockShapeForWrite(ctx, project)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return shape.Registered{}, err
+	}
+	return openShape(k, project, row.Revision, row.Shape)
 }
 
 // openShape decrypts a shape. Revision 0 is a project that has none yet.

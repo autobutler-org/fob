@@ -23,6 +23,8 @@ fob login --setup sam           # the first time, with the code an operator gave
 fob login sam                   # after that; fob passwd changes the password
 
 fob shape apply                 # registers the secrets that fob.yaml declares
+fob status                      # which secrets are set in which environments
+fob env create preview-482 --from dev --ttl 7d   # a temporary environment
 fob set db/dev                  # asks for the value, or reads it from standard input
 fob run -- npm start            # with the variables and files that fob.yaml declares
 eval "$(fob export)"            # or in the shell you are in, or an .envrc for direnv
@@ -50,8 +52,8 @@ backups to hybrid post-quantum recovery keys.
 
 **Not covered.** OIDC token, host token and certificate signatures are classical, as are any provider APIs that do not
 support hybrid TLS. The connection from Fob to Postgres uses whatever key exchange the Postgres server supports. Secret
-values, custom metadata and shapes are encrypted before they are sent to Postgres; names, dates, version numbers and how
-many fields a version has are not.
+values, custom metadata and shapes are encrypted before they are sent to Postgres; names, dates, version numbers, who last read
+a secret and how many fields a version has are not.
 
 Encryption at rest is symmetric, so it has nothing for a quantum computer to break with Shor's algorithm. Fob does not
 add a post-quantum algorithm there, because it would protect nothing.

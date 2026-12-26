@@ -1,0 +1,34 @@
+$ fob env create -h
+exit 0
+--- stdout
+usage: fob env create [flags] <name>
+
+Make an environment with every secret of the project, and delete it with its
+values when its time is up. The name starts with preview-. A secret that fob.yaml
+marks 'generate: random' gets a fresh value, and the others are unset. The
+not_applicable markers are those of --from.
+
+It needs 'write' on the environment group previews, which all of these form. A
+permanent environment is a line in fob.yaml.
+
+Flags:
+  --copy
+      copy the values of --from, which cannot be a protected environment
+  --from ENVIRONMENT
+      the environment to follow; if left out, default_env of fob.yaml
+  --project PROJECT
+      the project, in place of the one in fob.yaml
+  --ttl NUMBER
+      how long it lasts, as a number of hours or days up to 30d (default 7d)
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project, in place of the one in fob.yaml.
+--- stderr

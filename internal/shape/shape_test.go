@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/shape"
@@ -102,7 +103,7 @@ func TestWritable(t *testing.T) {
 	if _, err := (shape.Registered{}).Writable("a", "dev"); !errors.Is(err, shape.ErrUndeclared) {
 		t.Errorf("a project with no shape = %v", err)
 	}
-	if got := r.Status("a", "dev", -1); got != shape.StatusNotApplicable {
+	if got, _ := r.Status("a", "dev", nil, time.Now()); got != shape.StatusNotApplicable {
 		t.Errorf("status in dev = %s", got)
 	}
 }

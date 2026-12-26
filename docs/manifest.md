@@ -28,7 +28,10 @@ secrets:
     fields: {dsn: url}
     not_applicable: {dev: errors are not reported from laptops}
   session-key:                    # without fields: one string, named value
-    generate: random
+    generate: random              # a fresh value in each preview environment
+  mailer:
+    renamed_from: mail            # goes on reading as mail too
+    same_value_ok: one sandbox account for everyone   # no warning when prod has a value of dev
   play-store:
     expiry: required              # a value needs an expiry date
     required: false               # the application copes without it
@@ -38,6 +41,7 @@ env:
   DATABASE_URL: db#url
   SENTRY_DSN: sentry#dsn
   SESSION_KEY: session-key
+  MAILER_TOKEN: mailer
   PAYMENTS_KEY: shared/payments#key   # another project's secret
   LOG_LEVEL: {value: info}            # a literal, not a secret
   PUBLIC_URL:
@@ -57,8 +61,8 @@ render:
 [`schema/fob.schema.json`](../schema/fob.schema.json) gives editors completion and checks most of this as you type. The
 first line of the example turns it on in editors that use the YAML language server.
 
-`fob run` and `fob export` use `env` and `files`. `rotate`, `generate`, `dotenv` and `render` are checked, and nothing
-uses them yet.
+`fob run` and `fob export` use `env` and `files`. `dotenv` and `render` are checked, and nothing uses them yet. `rotate`
+makes a value show as `stale` when it is older than that; nothing rotates it.
 
 ## Rules
 
@@ -71,6 +75,7 @@ Every mistake is reported with its file and line.
   never names an environment, so no environment can be wired differently from another.
 - A reference to a secret or field that is not declared is an error. A secret that nothing uses is a warning.
 - A literal is one text for all environments, or one for each of them, with none left out.
+- No environment is named `previews` or `preview-...`: those are [temporary](#preview-environments).
 - `not_applicable` is the only way for an environment to differ. It needs a reason, and writing a value there is refused.
 - Files and paths stay inside the directory of `fob.yaml`. Only the owner can get access through `mode`. `format: json`
   writes a whole secret, and `decode: base64` the bytes of a `base64` field.
@@ -126,6 +131,7 @@ job or a pod that logs in with `fob login --role` needs no approval, because its
 | --- | --- | --- |
 | New secret | Added as `proposed` | Added as `active` |
 | Declared differently than registered | Refused | Replaced, if every current value fits |
+| Renamed with `renamed_from` | The new name reads the old value, and only the old one can be written | The new name gets the values, and the old one reads the same |
 | Not in `fob.yaml` | Stays as it is | An `active` secret is `retired`; a `proposed` one belongs to another branch and stays |
 | Retired | Stays retired | Active again |
 
@@ -134,5 +140,66 @@ A new secret is unset in every environment. A retired one can be read and not wr
 **Add a secret before the code that needs it, and remove it after the code that used it.** To remove a field, first write
 values without it, using `fob set --json`. To change a type that current values do not have, declare a new secret.
 
+**To rename a secret,** declare it by its new name only, with `renamed_from: old-name`. When main applies that, every
+environment's current value moves in one transaction. From then on both names read the same value, also after a new
+version, and writes to the old one are refused. So old and new instances can run side by side. A rename is refused where
+both names have a value. Take `renamed_from` out again once the old name is pruned. Going back works the same way: the
+old name gets the values that the new one has by then.
+
+A rename decides which value a name reads, so **a role with `shape: full` can give a name's readers the value of another
+secret**. A rename proposed with `shape: add` cannot: until main applies it, reading the new name takes access to the old
+one as well.
+
+**To delete retired secrets and old names,** run `fob shape prune`, with `shape: full`. It deletes those that nobody has
+read for 7 days, erases their values, and names the last reader of each one it keeps. Reads are recorded to the minute.
+Then revoke the credential at the service it was for.
+
 To take back a proposal that is wrong, main has to declare the name once: that replaces it, and the next apply without it
 retires it.
+
+## Status
+
+`fob status` prints every secret by environment, as far as your role may see. It needs only `check`, and nothing it gets
+from the server holds a value or tells anything about one.
+
+| | |
+| --- | --- |
+| `set` | Every declared field has a value |
+| `unset` | There is no value. `(optional)` when `required` is `false` |
+| `incomplete` | Some declared fields have no value |
+| `expires in 9d`, `expired 2d ago` | `expires_at` is less than 30 days away, or past. In JSON: `expiring` |
+| `stale` | The current value is older than `rotate` |
+| `n/a` | `not_applicable`, with the reason below the table |
+
+## Preview environments
+
+```sh
+fob env create preview-482 --from dev --ttl 7d
+fob env ls
+fob env rm preview-482
+```
+
+This makes an environment with every secret of the shape, for as long as `--ttl` says, up to 30 days. Then it is deleted
+with its values, within about a minute. A permanent environment is a line in `fob.yaml`.
+
+- A secret with `generate: random` gets a fresh value. With `expiry: required` as well, that expires with the environment.
+- The others are unset. `--copy` copies the values of `--from`. That takes `read` there, and a protected environment is
+  refused.
+- `not_applicable` is as in `--from`.
+- Its name starts with `preview-`, and all of them form the group `previews` in the [server config](server.md#roles). No
+  rule that names environments covers one, so a role for `dev` has no access to it. Making and deleting one takes `write`
+  on `previews`.
+- `fob run` and `fob export` take only the environments of `fob.yaml` so far. Read a preview's values with `fob get`.
+
+## The same value in two environments
+
+Sharing a value between production and development defeats their separation. When a value is written to a protected
+environment, the server compares it, field by field, with the unprotected ones, and warns whoever wrote it. It also looks
+once a day and logs how many protected values are shared; `fob status` then says which, to those who may write the
+protected environment. With another protected environment it compares only for someone who may write both.
+
+**A write to any other environment is never compared, and its answer never differs.** Otherwise someone who may write
+`dev` could guess at the values of `prod`. Whoever reads the server's log can still try one guess a day, which matters
+only for weak values. The comparison is made in memory, and no hash of a value is stored.
+
+If they are meant to be the same, give the reason as `same_value_ok`.

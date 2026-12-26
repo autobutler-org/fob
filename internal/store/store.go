@@ -4,7 +4,8 @@
 // A Store holds the root keys and a connection pool and nothing else: any
 // number of them, in any number of processes, can share one database. It does
 // not decide who may ask; authorization happens before it is called. Do writes
-// down who asked, in the audit log.
+// down who asked, in the audit log. It takes names as they are, and leaves
+// following a rename to the caller: see Resolve.
 package store
 
 import (
@@ -177,22 +178,7 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 			return fmt.Errorf("%s is at version %d, not %d: %w", a, row.LatestVersion, cas, ErrConflict)
 		}
 		number = row.LatestVersion + 1
-		dataKey := envelope.NewKey()
-		wrapped, err := envelope.Seal(k.key, k.bind(envelope.PurposeDataKey, a, number), dataKey.Reveal())
-		if err != nil {
-			return err
-		}
-		sealed, err := envelope.Seal(dataKey, fieldsBinding(k.storeID, a, number), plaintext)
-		if err != nil {
-			return err
-		}
-		if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
-			return err
-		}
-		if _, err := q.InsertCurrentVersion(ctx, db.InsertCurrentVersionParams{
-			Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number,
-			KekID: k.id, WrappedKey: wrapped, Fields: sealed, FieldCount: int32(len(fields)),
-		}); err != nil {
+		if err := insertVersion(ctx, q, k, a, number, plaintext, len(fields), nil); err != nil {
 			return err
 		}
 		if !expires.IsZero() {
@@ -201,18 +187,41 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 				return err
 			}
 			metadata[ExpiresAt] = expires.UTC().Format(time.RFC3339)
-			if err := setMetadata(ctx, q, k, a, metadata, row.MetadataRevision+1); err != nil {
-				return err
-			}
+			return setMetadata(ctx, q, k, a, metadata, row.MetadataRevision+1)
 		}
-		return q.SetLatestVersion(ctx, db.SetLatestVersionParams{
-			LatestVersion: number, Project: a.Project, Secret: a.Secret, Environment: a.Environment,
-		})
+		return nil
 	})
 	if err != nil {
 		return 0, fmt.Errorf("write secret: %w", err)
 	}
 	return number, nil
+}
+
+// insertVersion makes plaintext, which has n fields, the current version of a
+// secret whose row the caller has locked. created is when the value was made, or
+// nil for now.
+func insertVersion(ctx context.Context, q *db.Queries, k kek, a Address, number int64, plaintext []byte, n int, created *time.Time) error {
+	dataKey := envelope.NewKey()
+	wrapped, err := envelope.Seal(k.key, k.bind(envelope.PurposeDataKey, a, number), dataKey.Reveal())
+	if err != nil {
+		return err
+	}
+	sealed, err := envelope.Seal(dataKey, fieldsBinding(k.storeID, a, number), plaintext)
+	if err != nil {
+		return err
+	}
+	if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
+		return err
+	}
+	if err := q.InsertCurrentVersion(ctx, db.InsertCurrentVersionParams{
+		Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number,
+		KekID: k.id, WrappedKey: wrapped, Fields: sealed, FieldCount: int32(n), CreatedAt: created,
+	}); err != nil {
+		return err
+	}
+	return q.SetLatestVersion(ctx, db.SetLatestVersionParams{
+		LatestVersion: number, Project: a.Project, Secret: a.Secret, Environment: a.Environment,
+	})
 }
 
 // Get returns the current version of a secret.
@@ -288,7 +297,7 @@ func (s *Store) SetMetadata(ctx context.Context, a Address, metadata map[string]
 		if err != nil {
 			return err
 		}
-		if declared.ExpiryRequired() && !isDate(metadata[ExpiresAt]) {
+		if _, dated := parseDate(metadata[ExpiresAt]); declared.ExpiryRequired() && !dated {
 			return fmt.Errorf("%s: %w", a, ErrNoExpiry)
 		}
 		row, err := q.LockSecret(ctx, db.LockSecretParams(a))
@@ -341,11 +350,14 @@ func openMetadata(k kek, a Address, sealed []byte, revision int64) (map[string]s
 	return metadata, nil
 }
 
-// isDate reports whether text is a date, or a time as RFC 3339 has it.
-func isDate(text string) bool {
-	_, err1 := time.Parse(time.DateOnly, text)
-	_, err2 := time.Parse(time.RFC3339, text)
-	return err1 == nil || err2 == nil
+// parseDate reads a date, or a time as RFC 3339 has it.
+func parseDate(text string) (time.Time, bool) {
+	for _, layout := range []string{time.DateOnly, time.RFC3339} {
+		if t, err := time.Parse(layout, text); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
 }
 
 // Metadata returns a secret's metadata and its revision, which is 0 when none
@@ -444,7 +456,15 @@ func (s *Store) remove(ctx context.Context, a Address, f func(*db.Queries) (int6
 	if err := a.validate(); err != nil {
 		return err
 	}
-	err := s.inWrite(ctx, func(q *db.Queries, _ kek) error {
+	err := s.inWrite(ctx, func(q *db.Queries, k kek) error {
+		// The shape too, so that no rename copies what is being removed.
+		registered, err := lockShape(ctx, q, k, a.Project)
+		if err != nil {
+			return err
+		}
+		if registered.Secrets[a.Secret].RenamedTo != "" {
+			return shape.ErrRenamed
+		}
 		if _, err := q.LockSecret(ctx, db.LockSecretParams(a)); errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {

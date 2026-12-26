@@ -38,7 +38,8 @@ func status(t *testing.T, s *store.Store, secret, env string) shape.Status {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return registered.Status(store.Address{Project: "app", Secret: secret, Environment: env})
+	got, _ := registered.Status(store.Address{Project: "app", Secret: secret, Environment: env})
+	return got
 }
 
 func fields(pairs ...string) map[string]redact.Value {
