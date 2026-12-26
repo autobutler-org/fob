@@ -145,7 +145,7 @@ environment: production
 env: {FOB_SERVER: https://fob.example.com}
 steps:
   - run: fob login --role quark/deploy/prod
-  - run: fob get quark/db/prod
+  - run: fob run --env prod -- make deploy
 ```
 
 A pod needs a projected service account token with Fob's audience, and somewhere to keep the login (`XDG_CONFIG_HOME`):

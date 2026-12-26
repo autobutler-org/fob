@@ -18,6 +18,7 @@ internal/config/    the server's config file: strict YAML, no secrets in it; exp
                     ones
 internal/shape/     what a project declares: checking and merging shapes, and whether a value may be written; no YAML, no SQL
 internal/manifest/  the strict fob.yaml parser, with file and line in every error; schema/fob.schema.json is kept in step by a test
+internal/delivery/  what an application receives in one environment: values, files, templates and quoting; and what a person approves
 internal/policy/    what a role may do; no SQL, no HTTP
 internal/hybridtls/ the one TLS configuration, for both ends; tlstest/ writes certificates for tests
 internal/password/  Argon2id, how many run at once, and which passwords are acceptable

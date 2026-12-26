@@ -61,25 +61,34 @@ func fail(s streams, name string, err error) int {
 
 // newClient returns a client with the session in FOB_TOKEN, or else the one
 // 'fob login' kept.
-func newClient() (*client.Client, error) { return newClientFor("") }
+func newClient() (*client.Client, error) {
+	c, err := newClientFor("")
+	return c.Client, err
+}
 
 // newClientFor is newClient for the server that a manifest names, which counts
 // only when FOB_SERVER is not set. It is compared with the kept login and can
 // send that nowhere else. FOB_TOKEN is not tied to a server, so with it the
 // manifest has no say.
-func newClientFor(manifestServer string) (*client.Client, error) {
+func newClientFor(manifestServer string) (session, error) {
 	server, token := os.Getenv("FOB_SERVER"), redact.New([]byte(os.Getenv("FOB_TOKEN")))
+	person := true // FOB_TOKEN does not say whose it is
 	if len(token.Reveal()) == 0 {
 		if server == "" {
 			server = manifestServer
 		}
 		login, err := readLogin(server)
 		if err != nil {
-			return nil, err
+			return session{}, err
 		}
-		server, token = login.Server, redact.New([]byte(login.Token))
+		server, token, person = login.Server, redact.New([]byte(login.Token)), !login.Workload
 	}
-	return client.New(server, os.Getenv("FOB_CA_FILE"), token)
+	origin, err := client.Origin(server)
+	if err != nil {
+		return session{}, err
+	}
+	c, err := client.New(origin, os.Getenv("FOB_CA_FILE"), token)
+	return session{c, origin, person}, err
 }
 
 // withClient runs f with a client for the server the environment names.

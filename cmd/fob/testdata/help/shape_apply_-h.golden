@@ -12,6 +12,8 @@ fob.yaml stays, and one that is registered with another declaration is refused.
 With 'shape: full', which is for the main branch, declarations are replaced and
 a secret that is missing is retired: still readable, no longer writable.
 
+A person has to approve fob.yaml first: see 'fob trust'.
+
 Flags:
   --json
       print JSON

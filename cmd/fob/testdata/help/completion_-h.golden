@@ -1,0 +1,11 @@
+$ fob completion -h
+exit 0
+--- stdout
+usage: fob completion <shell>
+
+Print a script that completes fob's commands and flags. Add the line for your
+shell to its startup file, after 'compinit' for zsh:
+
+  eval "$(fob completion bash)"     # ~/.bashrc
+  eval "$(fob completion zsh)"      # ~/.zshrc
+--- stderr
