@@ -40,7 +40,8 @@ type site struct {
 	store       *store.Store // for issuing sessions, as `fob admin token` does
 	client      *http.Client
 	cost        password.Params
-	hashes      atomic.Int64 // that any of the servers were asked for
+	issuers     http.RoundTripper // how the servers reach issuers
+	hashes      atomic.Int64      // that any of the servers were asked for
 }
 
 func newSite(t *testing.T) *site {
@@ -132,7 +133,7 @@ func (s *site) start(t *testing.T) *running {
 		s.hashes.Add(1)
 		tel.HashWait(ctx, wait, ok)
 	})
-	go func() { done <- run(ctx, s.cfg, tel, hasher, func(a net.Addr) { ready <- a }) }()
+	go func() { done <- run(ctx, s.cfg, tel, hasher, s.issuers, func(a net.Addr) { ready <- a }) }()
 	stop := sync.OnceValue(func() error { cancel(); return <-done })
 	select {
 	case a := <-ready:

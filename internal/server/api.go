@@ -36,6 +36,10 @@ const (
 	reasonBadToken   = "bad_token"
 	reasonNotAllowed = "not_allowed"
 	reasonBadLogin   = "bad_login"
+	reasonBadJWT     = "bad_jwt"
+	reasonExpiredJWT = "expired_jwt"
+	reasonUnknownKey = "unknown_key"
+	reasonBadClaims  = "bad_claims"
 )
 
 var (
@@ -61,8 +65,12 @@ type route struct {
 	handle    func(*Server, *http.Request, caller) (any, error)
 }
 
-// loginRoute is the one route of the API that is open to anyone.
-const loginRoute = "POST /v1/fob/login"
+// The routes of the API that are open to anyone.
+const (
+	loginRoute       = "POST /v1/fob/login"
+	workloadLogin    = "POST /v1/auth/{issuer}/login"
+	workloadLoginPut = "PUT /v1/auth/{issuer}/login"
+)
 
 func routes() []route {
 	const (
@@ -83,6 +91,8 @@ func routes() []route {
 		{"POST /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
 		{"PUT /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
 		{loginRoute, opLogin, (*Server).login},
+		{workloadLogin, opLogin, (*Server).loginWorkload},
+		{workloadLoginPut, opLogin, (*Server).loginWorkload},
 		{"POST /v1/fob/password", opAccount, (*Server).changePassword},
 		{"GET /v1/fob/users", opAccount, manages((*Server).listUsers)},
 		{"POST /v1/fob/users", opAccount, manages((*Server).addUser)},
@@ -105,8 +115,13 @@ func (s *Server) Handler() http.Handler {
 			defer cancel()
 			req = req.WithContext(ctx)
 			req.Body = http.MaxBytesReader(w, req.Body, maxBody)
-			who := caller{Session: store.Session{Method: store.MethodPassword}}
-			if r.pattern != loginRoute {
+			var who caller
+			switch r.pattern {
+			case loginRoute:
+				who.Method = store.MethodPassword
+			case workloadLogin, workloadLoginPut:
+				who.Method = s.workloads.Method(req.PathValue("issuer"))
+			default:
 				var err error
 				if who, err = s.authenticate(req); err != nil {
 					respond(w, req, nil, err)

@@ -5,11 +5,17 @@ usage: fob doctor [flags]
 
 Check that the server answers and that your login works. With --config, check a
 server's own setup where it runs: its config, certificate, root key, database
-and schema. It exits 1 if anything needs fixing.
+schema, and that it can get the keys of each issuer. It exits 1 if anything
+needs fixing.
+
+With --roles, print every role in the server config, with the ones its projects
+stand for.
 
 Flags:
   --config FILE
       check the server config file and what it names
+  --roles
+      print the roles of the config, by default /etc/fob/config.yaml
 
 Environment:
   FOB_SERVER

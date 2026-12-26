@@ -1,0 +1,67 @@
+$ fob doctor --roles --config CONFIG
+exit 0
+--- stdout
+roles:
+  demo/deploy/prod:
+    issuer: github
+    claims:
+      environment:
+        - production
+      event_name:
+        - push
+        - workflow_dispatch
+      ref:
+        - refs/heads/main
+      repository_id:
+        - "123456"
+      repository_owner_id:
+        - "7890"
+    allow:
+      - project: demo
+        env: [prod]
+        can: read
+  demo/main:
+    issuer: github
+    claims:
+      event_name:
+        - push
+        - workflow_dispatch
+      ref:
+        - refs/heads/main
+      repository_id:
+        - "123456"
+      repository_owner_id:
+        - "7890"
+    allow:
+      - project: demo
+        env: [prod]
+        can: check
+  demo/pull-request:
+    issuer: github
+    claims:
+      event_name:
+        - pull_request
+      repository_id:
+        - "123456"
+      repository_owner_id:
+        - "7890"
+    allow:
+      - project: demo
+        env: [prod]
+        can: check
+  demo/workload/prod:
+    issuer: cluster
+    claims:
+      sub:
+        - system:serviceaccount:demo:app
+    allow:
+      - project: demo
+        env: [prod]
+        can: read
+  developers:
+    people: [dana]
+    allow:
+      - project: '*'
+        env: [dev]
+        can: write
+--- stderr

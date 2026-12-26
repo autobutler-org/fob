@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/policy"
+	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -368,6 +369,7 @@ func TestCanaries(t *testing.T) {
 	query.Set("application_name", "canary-database-url")
 	parsed.RawQuery = query.Encode()
 	site.useDatabase(t, parsed.String())
+	w := site.withWorkloads(t)
 	site.cfg.Roles["canary-role"] = policy.Role{Allow: site.cfg.Roles["admin"].Allow, Accounts: true}
 	s := site.start(t)
 
@@ -388,7 +390,14 @@ func TestCanaries(t *testing.T) {
 	token, denied, ended := issue("canary-role"), issue("check"), issue("dev")
 	s.want(t, 204, "POST", "/v1/auth/token/revoke-self", ended, "")
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjYW5hcnktand0In0.Y2FuYXJ5LXNpZ25hdHVyZQ"
+	claims := test.With(test.GitHub(w.github.URL), map[string]any{"repository": "canary-repository", "run_id": "canary-run", "sub": "canary-sub", "actor": "canary-actor"})
+	signed := func(changes map[string]any) string { return w.job.Sign(t, test.With(claims, changes)) }
+	goodJWT, expiredJWT, otherJWT := signed(nil), signed(map[string]any{"exp": 1}), signed(map[string]any{"environment": "canary-github-environment"})
+	unknownJWT := test.RSA(t, "canary-kid").Sign(t, claims)
+	badJWT := signed(map[string]any{"aud": "canary-audience"})
 	markers := []string{
+		"canary-repository", "canary-run", "canary-sub", "canary-actor", "canary-github-environment", "canary-kid", "canary-audience", "canary-workload",
+		"canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
 		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
@@ -397,7 +406,7 @@ func TestCanaries(t *testing.T) {
 	// route patterns, the way the mux matches them, seen so far
 	seen := map[string]bool{}
 	var failures strings.Builder
-	fill := strings.NewReplacer("{project}", "canary-project", "{secret}", "canary-secret", "{environment}", "dev", "{username}", "canary-user", "{id}", "canary-id")
+	fill := strings.NewReplacer("{project}", "canary-project", "{secret}", "canary-secret", "{environment}", "dev", "{username}", "canary-user", "{id}", "canary-id", "{issuer}", "github")
 	send := func(pattern, auth, body string) reply {
 		method, path, _ := strings.Cut(pattern, " ")
 		seen[pattern] = true
@@ -410,7 +419,8 @@ func TestCanaries(t *testing.T) {
 		return got
 	}
 	good := `{"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
-		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough"}`
+		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough",
+		"role":"demo/deploy/prod","jwt":"` + jwt + `"}`
 	// Every way a login can go, some of them over the limit.
 	for _, body := range []string{
 		`{"username":"canary-user","password":"canary-password-1"}`,
@@ -423,6 +433,22 @@ func TestCanaries(t *testing.T) {
 			send(loginRoute, "", body)
 		}
 	}
+	workloadLogins := func(want ...int) {
+		for i, body := range []string{
+			workloadBody("demo/deploy/prod", goodJWT), workloadBody("demo/deploy/prod", expiredJWT), workloadBody("demo/deploy/prod", otherJWT),
+			workloadBody("demo/deploy/prod", unknownJWT), workloadBody("demo/deploy/prod", badJWT), workloadBody("canary-workload", goodJWT),
+		} {
+			for _, pattern := range []string{workloadLogin, workloadLoginPut} {
+				if got := send(pattern, "", body); len(want) > 0 && got.status != want[min(i, len(want)-1)] {
+					t.Errorf("workload login %d = %d %s", i, got.status, got.body)
+				}
+			}
+		}
+	}
+	workloadLogins(200, 401)
+	s.want(t, 200, "GET", "/v1/auth/token/lookup-self", s.want(t, 200, "POST", "/v1/auth/github/login", "", workloadBody("demo/deploy/prod", goodJWT)).token(t), "")
+	s.want(t, 401, "POST", "/v1/auth/canary-issuer/login", "", workloadBody("canary-workload", goodJWT))
+	s.want(t, 200, "POST", "/v1/auth/cluster/login", "", workloadBody("demo/workload/prod", w.here.Sign(t, test.Kubernetes(clusterISS, "demo", "app"))))
 	for _, r := range routes() {
 		send(r.pattern, person, good)
 	}
@@ -457,6 +483,7 @@ func TestCanaries(t *testing.T) {
 	}
 	gate.set(true)
 	everyRoute(token, good)
+	workloadLogins(503)
 	send("GET /v1/fob/health", "", "")
 	if err := s.stop(); err != nil {
 		t.Fatal(err)
@@ -470,6 +497,19 @@ func TestCanaries(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.assertInCatalog(t)
+	for _, method := range []string{"github", "kubernetes"} {
+		if !c.saw("fob.operations", "fob.auth.method", method) {
+			t.Errorf("fob.operations has no auth method %s", method)
+		}
+	}
+	for _, reason := range []string{reasonBadJWT, reasonExpiredJWT, reasonUnknownKey, reasonBadClaims} {
+		if !c.saw("fob.auth.denials", "fob.denial.reason", reason) {
+			t.Errorf("fob.auth.denials has no %s", reason)
+		}
+	}
+	if !c.saw("fob.provider.request.duration", "fob.provider", "github") {
+		t.Error("fob.provider.request.duration has no fetch of the issuer's keys")
+	}
 	places := map[string]string{"the JSON log": s.log.String(), "an error answer": failures.String()}
 	for path, raw := range c.raw {
 		places["the export to "+path] = string(raw)

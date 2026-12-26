@@ -18,8 +18,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// MethodPassword is the Session.Method of a person who logged in.
-const MethodPassword = "password"
+// How the holder of a session proved who they are, in Session.Method.
+const (
+	MethodPassword   = "password"
+	MethodGitHub     = "github"
+	MethodKubernetes = "kubernetes"
+)
 
 const (
 	personTTL    = 8 * time.Hour

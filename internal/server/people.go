@@ -10,8 +10,7 @@ import (
 	"github.com/autobutler-org/fob/internal/store"
 )
 
-// login takes a password, or a setup code and the password it is to set. It
-// is the only route besides the probes that needs no session.
+// login takes a password, or a setup code and the password it is to set.
 func (s *Server) login(req *http.Request, _ caller) (any, error) {
 	var in struct {
 		Username    string `json:"username"`
@@ -34,10 +33,32 @@ func (s *Server) login(req *http.Request, _ caller) (any, error) {
 		return nil, err
 	}
 	_, names := policy.OfPerson(s.roles, session.Identity)
+	return startedSession(token, session, names), nil
+}
+
+// loginWorkload takes the token a platform signed for a job or a pod, in the
+// shape of Vault's JWT and Kubernetes logins.
+func (s *Server) loginWorkload(req *http.Request, _ caller) (any, error) {
+	var in struct {
+		Role string `json:"role"`
+		JWT  string `json:"jwt"`
+	}
+	if err := decode(req, &in); err != nil {
+		return nil, err
+	}
+	token, session, err := s.workloads.Login(req.Context(), req.PathValue("issuer"), in.Role, value(in.JWT), req.RemoteAddr)
+	if err != nil {
+		return nil, err
+	}
+	return startedSession(token, session, []string{session.Role}), nil
+}
+
+func startedSession(token redact.Value, session store.Session, roles []string) any {
 	return map[string]any{"auth": map[string]any{
-		"client_token": string(token.Reveal()), "accessor": session.ID, "policies": names,
-		"expire_time": session.ExpiresAt.UTC().Format(time.RFC3339),
-	}}, nil
+		"client_token": string(token.Reveal()), "accessor": session.ID, "policies": roles,
+		"expire_time":    session.ExpiresAt.UTC().Format(time.RFC3339),
+		"lease_duration": int64(session.ExpiresAt.Sub(session.CreatedAt).Seconds()), "renewable": false,
+	}}
 }
 
 func (s *Server) changePassword(req *http.Request, who caller) (any, error) {
