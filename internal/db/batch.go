@@ -119,6 +119,55 @@ func (b *ReencryptPasswordBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const reencryptShape = `-- name: ReencryptShape :batchexec
+UPDATE shapes SET shape = $1 WHERE project = $2
+`
+
+type ReencryptShapeBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReencryptShapeParams struct {
+	Shape   []byte
+	Project string
+}
+
+func (q *Queries) ReencryptShape(ctx context.Context, arg []ReencryptShapeParams) *ReencryptShapeBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Shape,
+			a.Project,
+		}
+		batch.Queue(reencryptShape, vals...)
+	}
+	br := q.db.SendBatch(ctx, batch)
+	return &ReencryptShapeBatchResults{br, len(arg), false}
+}
+
+func (b *ReencryptShapeBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReencryptShapeBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const rewrapKey = `-- name: RewrapKey :batchexec
 UPDATE secret_versions SET kek_id = $1, wrapped_key = $2
 WHERE project = $3 AND secret = $4 AND environment = $5 AND version = $6

@@ -4,7 +4,8 @@ exit 0
 usage: fob set [flags] <address>
 
 Write a value for SECRET/ENV, or for PROJECT/SECRET/ENV. Add #FIELD to change
-one field and keep the others.
+one field and keep the others. fob.yaml must declare the secret and the field,
+and the value must have the type it gives there: see 'fob shape apply'.
 
 The value is asked for on a terminal and read from standard input otherwise. It
 is never an argument, because that would stay in your shell history. One
@@ -12,6 +13,8 @@ newline at its end is dropped. With --json, the input is an object of every
 field and its value, and nothing is dropped.
 
 Flags:
+  --expires DATE
+      the date the value stops working, such as 2030-01-31
   --json
       read every field from a JSON object
   --project PROJECT

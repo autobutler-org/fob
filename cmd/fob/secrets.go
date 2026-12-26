@@ -16,9 +16,11 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"golang.org/x/term"
 )
@@ -34,8 +36,22 @@ const projectEnv = `
   FOB_PROJECT
       The project of an address that does not name one.`
 
-// valueField is the field of a secret that has only one.
-const valueField = "value"
+const valueField = shape.ValueField
+
+// expiresFlag defines --expires, a date or a time.
+func expiresFlag(fs *flag.FlagSet) *time.Time {
+	expires := new(time.Time)
+	fs.Func("expires", "the `date` the value stops working, such as 2030-01-31", func(text string) error {
+		for _, layout := range []string{time.DateOnly, time.RFC3339} {
+			if t, err := time.Parse(layout, text); err == nil {
+				*expires = t
+				return nil
+			}
+		}
+		return errors.New("use a date such as 2030-01-31, or a time such as 2030-01-31T12:00:00Z")
+	})
+	return expires
+}
 
 // fail reports a runtime failure.
 func fail(s streams, name string, err error) int {
@@ -45,9 +61,18 @@ func fail(s streams, name string, err error) int {
 
 // newClient returns a client with the session in FOB_TOKEN, or else the one
 // 'fob login' kept.
-func newClient() (*client.Client, error) {
+func newClient() (*client.Client, error) { return newClientFor("") }
+
+// newClientFor is newClient for the server that a manifest names, which counts
+// only when FOB_SERVER is not set. It is compared with the kept login and can
+// send that nowhere else. FOB_TOKEN is not tied to a server, so with it the
+// manifest has no say.
+func newClientFor(manifestServer string) (*client.Client, error) {
 	server, token := os.Getenv("FOB_SERVER"), redact.New([]byte(os.Getenv("FOB_TOKEN")))
 	if len(token.Reveal()) == 0 {
+		if server == "" {
+			server = manifestServer
+		}
 		login, err := readLogin(server)
 		if err != nil {
 			return nil, err
@@ -120,6 +145,9 @@ func secretCommand(c command, wantField bool, setup func(fs *flag.FlagSet) func(
 			}
 			return withClient(s, c.name, func(c *client.Client) error {
 				if err := f(ctx, s, c, a, field); err != nil {
+					if field != "" {
+						return fmt.Errorf("%s#%s: %w", a, field, err)
+					}
 					return fmt.Errorf("%s: %w", a, err)
 				}
 				return nil
@@ -180,7 +208,8 @@ func setCommand() command {
 		name: "set", args: "<address>", summary: "Write a new version of a secret.",
 		secretInput: true,
 		about: `Write a value for SECRET/ENV, or for PROJECT/SECRET/ENV. Add #FIELD to change
-one field and keep the others.
+one field and keep the others. fob.yaml must declare the secret and the field,
+and the value must have the type it gives there: see 'fob shape apply'.
 
 The value is asked for on a terminal and read from standard input otherwise. It
 is never an argument, because that would stay in your shell history. One
@@ -188,6 +217,7 @@ newline at its end is dropped. With --json, the input is an object of every
 field and its value, and nothing is dropped.`,
 	}, true, func(fs *flag.FlagSet) func(context.Context, streams, *client.Client, store.Address, string) error {
 		asJSON := fs.Bool("json", false, "read every field from a JSON object")
+		expires := expiresFlag(fs)
 		return func(ctx context.Context, s streams, c *client.Client, a store.Address, field string) error {
 			if *asJSON && field != "" {
 				return errors.New("--json sets every field: use the address without #FIELD")
@@ -215,7 +245,7 @@ field and its value, and nothing is dropped.`,
 			} else {
 				fields[field] = string(trimNewline(input))
 			}
-			number, err := c.Put(ctx, a, fields, latest)
+			number, err := c.Put(ctx, a, fields, *expires, latest)
 			if err != nil {
 				return err
 			}
@@ -332,6 +362,7 @@ is the one before the current version, or the last one if the secret was
 deleted. Nothing changes at the service the secret is for.`,
 	}, false, func(fs *flag.FlagSet) func(context.Context, streams, *client.Client, store.Address, string) error {
 		to := fs.Int64("to", 0, "go back to version `n`")
+		expires := expiresFlag(fs)
 		return func(ctx context.Context, s streams, c *client.Client, a store.Address, _ string) error {
 			meta, err := c.Metadata(ctx, a)
 			if err != nil {
@@ -353,7 +384,7 @@ deleted. Nothing changes at the service the secret is for.`,
 			if err != nil {
 				return err
 			}
-			written, err := c.Put(ctx, a, secret.Fields, meta.Latest)
+			written, err := c.Put(ctx, a, secret.Fields, *expires, meta.Latest)
 			if err != nil {
 				return err
 			}

@@ -13,6 +13,7 @@ import (
 	"github.com/autobutler-org/fob/internal/db/dbtest"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -42,7 +43,7 @@ func TestKeysLifecycle(t *testing.T) {
 	root, next, stray := filepath.Join(dir, "root.key"), filepath.Join(dir, "next.key"), filepath.Join(dir, "stray.key")
 
 	expect(t, 1, "fob migrate", "keys", "init", "--root-key-file", root)
-	expect(t, 0, "at version 3", "migrate")
+	expect(t, 0, "at version 4", "migrate")
 	expect(t, 0, "Applied 0 migrations", "migrate")
 	expect(t, 1, "fob keys init", "keys", "rotate", "--root-key-file", root)
 	expect(t, 0, "Created the store", "keys", "init", "--root-key-file", root)
@@ -108,8 +109,12 @@ func TestKilledPartway(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := store.Address{Project: "p", Secret: "s", Environment: "dev"}
+			declared := shape.Shape{Environments: map[string]shape.Environment{"dev": {}}, Secrets: map[string]shape.Secret{"s": {}}}
+			if _, err := s.ApplyShape(ctx, "p", declared.Normalize(), "", true); err != nil {
+				t.Fatal(err)
+			}
 			for range 3 {
-				if _, err := s.Put(ctx, a, map[string]redact.Value{"value": redact.New([]byte("x"))}, store.AnyVersion); err != nil {
+				if _, err := s.Put(ctx, a, map[string]redact.Value{"value": redact.New([]byte("x"))}, time.Time{}, store.AnyVersion); err != nil {
 					t.Fatal(err)
 				}
 			}

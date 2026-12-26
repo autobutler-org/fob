@@ -358,6 +358,7 @@ func TestRandomRoutesStayBounded(t *testing.T) {
 func TestCanaries(t *testing.T) {
 	c := newCollector(t)
 	exportTo(t, c.URL)
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "200")
 	site := newSite(t)
 	gate, through := newGate(t, site.databaseURL)
 	parsed, err := url.Parse(through)
@@ -368,7 +369,10 @@ func TestCanaries(t *testing.T) {
 	query.Set("application_name", "canary-database-url")
 	parsed.RawQuery = query.Encode()
 	site.useDatabase(t, parsed.String())
-	site.cfg.Roles["canary-role"] = policy.Role{Allow: site.cfg.Roles["admin"].Allow, Accounts: true}
+	site.cfg.Roles["canary-role"] = policy.Role{
+		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}), Accounts: true,
+	}
+	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
 	s := site.start(t)
 
 	issue := func(role string) string {
@@ -389,7 +393,7 @@ func TestCanaries(t *testing.T) {
 	s.want(t, 204, "POST", "/v1/auth/token/revoke-self", ended, "")
 	jwt := "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjYW5hcnktand0In0.Y2FuYXJ5LXNpZ25hdHVyZQ"
 	markers := []string{
-		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-identity", "canary-role",
+		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
 	}
@@ -409,7 +413,11 @@ func TestCanaries(t *testing.T) {
 		}
 		return got
 	}
-	good := `{"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
+	declare := func(fields string) string {
+		return `"commit":"abcdef1","shape":{"environments":{"dev":{},"canary-environment":{}},"secrets":{"canary-secret":{
+			"about":"canary-about","owner":"canary-owner","fields":` + fields + `,"not_applicable":{"canary-environment":"canary-reason"}}}}`
+	}
+	good := `{` + declare(`{"canary-field":"string"}`) + `,"data":{"canary-field":"canary-value"},"custom_metadata":{"canary-key":"canary-metadata"},
 		"username":"canary-login","password":"canary-password-1","current_password":"canary-password-1","new_password":"canary-password-2 long enough"}`
 	// Every way a login can go, some of them over the limit.
 	for _, body := range []string{
@@ -433,7 +441,34 @@ func TestCanaries(t *testing.T) {
 			}
 		}
 	}
-	send("POST /v1/secret/data/{project}/{secret}/{environment}", token, good)
+	const write, applyRoute = "POST /v1/secret/data/{project}/{secret}/{environment}", "PUT /v1/fob/projects/{project}/shape"
+	expect := func(status int, pattern, auth, body string) {
+		t.Helper()
+		if got := send(pattern, auth, body); got.status != status {
+			t.Errorf("%s = %d %s, want %d", pattern, got.status, got.body, status)
+		}
+	}
+	// Every way the shape can refuse something.
+	adder := issue("canary-adder")
+	markers = append(markers, adder)
+	expect(422, write, token, good)
+	expect(200, applyRoute, adder, good)
+	expect(200, applyRoute, token, good)
+	expect(200, write, token, good)
+	expect(409, applyRoute, adder, `{`+declare(`{"canary-field":"url"}`)+`}`)
+	expect(409, applyRoute, token, `{`+declare(`{"canary-field":"url"}`)+`}`)
+	expect(400, applyRoute, token, `{`+declare(`{"canary-field":"canary-value"}`)+`}`)
+	expect(400, applyRoute, token, `{"commit":"canary-commit","shape":{"environments":{"dev":{}}}}`)
+	expect(200, applyRoute, token, `{`+declare(`{"canary-field":"string","canary-url":"url"}`)+`}`)
+	expect(422, write, token, `{"data":{"canary-url":"canary-value"}}`)
+	expect(200, applyRoute, token, `{"shape":{"environments":{"dev":{}}}}`)
+	expect(422, write, token, good)
+	expect(200, applyRoute, token, good)
+	eventually(t, "the secrets to be counted", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.saw("fob.secret.states", "fob.environment", "dev") && c.saw("fob.secret.states", "fob.environment", "other") && c.saw("fob.secret.states", "fob.secret.state", "n/a")
+	})
 	everyRoute(token, good)
 	everyRoute(token, `{"data":{"canary field":"canary-value"},"custom_metadata":{"canary key":"canary-metadata"}}`)
 	everyRoute(token, `canary-value`)
@@ -446,6 +481,8 @@ func TestCanaries(t *testing.T) {
 	send("POST /v1/secret/data/{project}/{secret}/{environment}", token, good)
 	for _, sql := range []string{
 		`UPDATE secret_versions SET fields = '\x00' WHERE state = 'current'`,
+		`UPDATE shapes SET shape = '\x00'`,
+		`ALTER TABLE shapes RENAME TO gone_shapes`,
 		`ALTER TABLE secrets RENAME TO gone`,
 		`ALTER TABLE accounts RENAME TO gone_accounts`,
 		`ALTER TABLE sessions RENAME TO gone_too`,
@@ -477,6 +514,11 @@ func TestCanaries(t *testing.T) {
 	for _, signal := range []string{"/v1/traces", "/v1/metrics", "/v1/logs"} {
 		if len(c.raw[signal]) == 0 {
 			t.Errorf("nothing arrived at %s, so this test proves nothing about it", signal)
+		}
+	}
+	for _, metric := range []string{"fob.operations", "fob.operation.duration"} {
+		if !c.saw(metric, "fob.operation", "shape") {
+			t.Errorf("%s has no operation shape", metric)
 		}
 	}
 	assertNoMarkers(t, places, markers)

@@ -173,7 +173,7 @@ func TestStaleWriteAfterRemoval(t *testing.T) {
 		if err := remove(ctx, where); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := a.Put(ctx, where, one("old"), seen); !errors.Is(err, store.ErrConflict) {
+		if n, err := a.Put(ctx, where, one("old"), time.Time{}, seen); !errors.Is(err, store.ErrConflict) {
 			t.Errorf("after %s a stale write = version %d, %v; want ErrConflict", name, n, err)
 		}
 		if _, err := a.Get(ctx, where); !errors.Is(err, store.ErrNotFound) {
@@ -184,7 +184,7 @@ func TestStaleWriteAfterRemoval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.Put(ctx, where, one("new"), latest); err != nil {
+		if _, err := a.Put(ctx, where, one("new"), time.Time{}, latest); err != nil {
 			t.Errorf("after %s a fresh write = %v", name, err)
 		}
 	}

@@ -33,6 +33,9 @@ roles:
     allow:
       - {project: "*", env: [dev], can: write}
       - {project: quark, env: [prod], secrets: [db], can: check}
+      - {project: "*", shape: add}
+  ci-main:
+    allow: [{project: quark, shape: full}]
 ```
 
 The database URL needs `sslmode=verify-full`. One on the same machine can have `sslmode=disable` instead.
@@ -44,6 +47,13 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 | `check` | Seeing that a secret exists, its history and its metadata, never a value |
 | `read` | `check`, and reading values |
 | `write` | `read`, and writing and deleting |
+
+| `shape` | Allows, on the whole project |
+| --- | --- |
+| `add` | Seeing every declaration in the project's [shape](manifest.md) and adding secrets to it. It takes nothing away |
+| `full` | `add`, and changing and retiring secrets. Give it only to what runs on the main branch |
+
+A `shape` rule has only `project` beside it, and it shows and changes no values.
 
 What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
@@ -105,6 +115,14 @@ token in `X-Vault-Token` or `Authorization: Bearer`. Values are strings. Nothing
 `DELETE` on `data` leaves the versions, and `fob rollback` brings the last one back. `DELETE` on `metadata` erases them
 all. Both use up a version number, so a write whose `cas` is from before the removal conflicts. Take `cas` from
 `latest_version` in the metadata.
+
+`GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md). A write that does not
+follow the shape gets a 422 that says what to do and never names the secret or repeats the value. **A project with no
+shape accepts no values**, so after an upgrade from a release without shapes, run `fob shape apply` for each project. What
+was stored before stays readable.
+
+A write can carry `expires_at`, a time in the future as RFC 3339 has it. It is stored in the metadata under that name. For
+a secret with `expiry: required`, a write without it is refused, and so is metadata without it.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
 seconds.

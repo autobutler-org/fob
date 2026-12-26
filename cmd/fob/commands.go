@@ -54,6 +54,7 @@ func commands() []command {
 		rollbackCommand(),
 		metaCommand(),
 		rmCommand(),
+		shapeApplyCommand(),
 		loginCommand(),
 		logoutCommand(),
 		passwdCommand(),

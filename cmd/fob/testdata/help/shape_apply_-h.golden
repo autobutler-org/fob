@@ -1,0 +1,27 @@
+$ fob shape apply -h
+exit 0
+--- stdout
+usage: fob shape apply [flags]
+
+Upload the environments and secrets of fob.yaml, so that the server can check
+what is written against them. No value is sent, because the file has none. The
+nearest fob.yaml is used, from this directory up to the top of the git repo.
+
+With 'shape: add' in your role this only adds: a secret that is missing from
+fob.yaml stays, and one that is registered with another declaration is refused.
+With 'shape: full', which is for the main branch, declarations are replaced and
+a secret that is missing is retired: still readable, no longer writable.
+
+Flags:
+  --json
+      print JSON
+
+Environment:
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

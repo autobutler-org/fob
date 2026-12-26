@@ -26,6 +26,7 @@ import (
 	"github.com/autobutler-org/fob/internal/hybridtls/tlstest"
 	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,6 +59,13 @@ func newSite(t *testing.T) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
+	envs := map[string]shape.Environment{"dev": {}, "staging": {}, "prod": {}}
+	for _, project := range []string{"demo", "other"} {
+		declared := shape.Shape{Environments: envs, Secrets: map[string]shape.Secret{"db": {}}}
+		if _, err := st.ApplyShape(t.Context(), project, declared.Normalize(), "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cert, key := tlstest.Write(t, dir)
 	s := &site{databaseURL: databaseURL, pool: pool, store: st, client: trust(t, cert), cost: password.Params{MemoryKiB: 64, Passes: 1, Lanes: 1}, cfg: config.Config{
 		Listen: "127.0.0.1:0", MetricsListen: "127.0.0.1:0", TLS: config.TLS{Cert: cert, Key: key},
@@ -66,6 +74,8 @@ func newSite(t *testing.T) *site {
 		Roles: map[string]policy.Role{
 			"admin": {Allow: []policy.Rule{{Project: "*", Env: []string{"dev", "staging", "prod"}, Can: policy.Write}}},
 			"dev":   {Allow: []policy.Rule{{Project: "demo", Env: []string{"dev"}, Can: policy.Write}}},
+			"add":   {Allow: []policy.Rule{{Project: "app", Shape: policy.Add}, {Project: "app", Env: []string{"dev", "prod"}, Can: policy.Check}}},
+			"main":  {Allow: []policy.Rule{{Project: "app", Shape: policy.Full}}},
 			"ops":   {People: []string{"sam"}, Accounts: true},
 			"developers": {People: []string{"dana", "canary-user"}, Allow: []policy.Rule{
 				{Project: "demo", Env: []string{"dev"}, Can: policy.Write}, {Project: "demo", Env: []string{"prod"}, Can: policy.Check},

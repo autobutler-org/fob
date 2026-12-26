@@ -21,6 +21,7 @@ import (
 
 	"github.com/autobutler-org/fob/internal/hybridtls"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 )
 
@@ -224,14 +225,19 @@ func (c *Client) Get(ctx context.Context, a store.Address, version int64) (Secre
 	return Secret{out.Data.Data, out.Data.Metadata.Number}, err
 }
 
-// Put writes a new version, if cas is still the latest one.
-func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]string, cas int64) (int64, error) {
+// Put writes a new version, if cas is still the latest one. expires is its
+// expiry date, or zero.
+func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]string, expires time.Time, cas int64) (int64, error) {
 	var out struct {
 		Data struct {
 			Version int64 `json:"version"`
 		} `json:"data"`
 	}
-	err := c.Do(ctx, http.MethodPost, dataPath(a), map[string]any{"data": fields, "options": map[string]int64{"cas": cas}}, &out)
+	in := map[string]any{"data": fields, "options": map[string]int64{"cas": cas}}
+	if !expires.IsZero() {
+		in["expires_at"] = expires
+	}
+	err := c.Do(ctx, http.MethodPost, dataPath(a), in, &out)
 	return out.Data.Version, err
 }
 
@@ -269,6 +275,50 @@ func (c *Client) List(ctx context.Context, project string) ([]string, error) {
 	}
 	err := c.Do(ctx, http.MethodGet, "/v1/secret/metadata/"+url.PathEscape(project), nil, &out)
 	return out.Data.Keys, err
+}
+
+// Shape is a project's registered shape, as far as the caller may see it.
+type Shape struct {
+	Project      string                       `json:"project"`
+	Revision     int64                        `json:"revision"`
+	Commit       string                       `json:"commit"`
+	Environments map[string]shape.Environment `json:"environments"`
+	Secrets      map[string]ShapeSecret       `json:"secrets"`
+}
+
+// ShapeSecret is a declaration, its state, and where it has a value.
+type ShapeSecret struct {
+	shape.RegisteredSecret
+	Values map[string]shape.Status `json:"values"`
+}
+
+// AppliedShape is the registered shape after an apply, and what that changed.
+type AppliedShape struct {
+	shape.Changes
+	Shape Shape `json:"shape"`
+}
+
+func shapePath(project string) string {
+	return "/v1/fob/projects/" + url.PathEscape(project) + "/shape"
+}
+
+// Shape reads a project's registered shape.
+func (c *Client) Shape(ctx context.Context, project string) (Shape, error) {
+	var out struct {
+		Data Shape `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodGet, shapePath(project), nil, &out)
+	return out.Data, err
+}
+
+// ApplyShape registers a project's shape. commit is where it comes from, or
+// empty.
+func (c *Client) ApplyShape(ctx context.Context, project string, s shape.Shape, commit string) (AppliedShape, error) {
+	var out struct {
+		Data AppliedShape `json:"data"`
+	}
+	err := c.Do(ctx, http.MethodPut, shapePath(project), map[string]any{"shape": s, "commit": commit}, &out)
+	return out.Data, err
 }
 
 // Self describes the session in use.

@@ -35,3 +35,19 @@ func TestCan(t *testing.T) {
 		t.Error("a role with no rules allows something")
 	}
 }
+
+func TestMayShape(t *testing.T) {
+	role := policy.Role{Allow: []policy.Rule{{Project: "a", Shape: policy.Add}, {Project: "b", Shape: policy.Full}}}
+	for _, tt := range []struct {
+		grant   policy.Grant
+		project string
+		want    bool
+	}{{policy.Add, "a", true}, {policy.Full, "a", false}, {policy.Add, "b", true}, {policy.Full, "b", true}, {policy.Add, "c", false}} {
+		if got := role.MayShape(tt.grant, tt.project); got != tt.want {
+			t.Errorf("MayShape(%d, %s) = %v", tt.grant, tt.project, got)
+		}
+	}
+	if role.Can(policy.Check, store.Address{Project: "a", Secret: "s", Environment: "dev"}) {
+		t.Error("a grant on the shape allows seeing secrets")
+	}
+}

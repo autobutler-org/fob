@@ -11,6 +11,7 @@ import (
 
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/password"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
 )
@@ -18,6 +19,9 @@ import (
 var (
 	errNoRoute  = errors.New("no route")
 	errStopping = errors.New("stopping")
+	errUnset    = errors.New("declared but unset")
+	// errBadShape is for a shape that this server does not accept.
+	errBadShape = errors.New("bad shape")
 )
 
 // answer is how one kind of error is shown to the client and to telemetry.
@@ -42,6 +46,9 @@ func answerFor(ctx context.Context, err error) answer {
 	if t, ok := errors.AsType[*store.ThrottledError](err); ok {
 		return answer{http.StatusTooManyRequests, telemetry.OutcomeThrottled, "", "too many failed logins: wait, then try again", t.Wait}
 	}
+	if t, ok := errors.AsType[*shape.TypeError](err); ok && t.Type.Valid() {
+		return answer{http.StatusUnprocessableEntity, rejected, "", "a value does not have the type that fob.yaml declares for its field: it must be of type " + string(t.Type), 0}
+	}
 	known := []struct {
 		err error
 		answer
@@ -55,6 +62,14 @@ func answerFor(ctx context.Context, err error) answer {
 		{store.ErrTaken, answer{http.StatusConflict, rejected, "", "that username has an account already, and usernames are not reused: use another, or `fob user reset`", 0}},
 		{store.ErrDisabled, answer{http.StatusConflict, rejected, "", "this account is disabled for good: use another username", 0}},
 		{store.ErrNotFound, answer{http.StatusNotFound, rejected, "", "not found: check the name with `fob ls`, `fob history`, `fob user ls` or `fob session ls`", 0}},
+		{errUnset, answer{http.StatusNotFound, rejected, "", "declared in fob.yaml, but unset in this environment: write it with `fob set`", 0}},
+		{shape.ErrUndeclared, answer{http.StatusUnprocessableEntity, rejected, "", "the registered shape does not have this secret, field or environment: declare it in fob.yaml, then run `fob shape apply`", 0}},
+		{shape.ErrRetired, answer{http.StatusUnprocessableEntity, rejected, "", "this secret is retired: it can be read and not written. To use it again, declare it in fob.yaml on the main branch", 0}},
+		{shape.ErrNotApplicable, answer{http.StatusUnprocessableEntity, rejected, "", "fob.yaml marks this secret not_applicable in this environment: remove the marker there and apply it with `shape: full` to set a value", 0}},
+		{shape.ErrConflict, answer{http.StatusConflict, rejected, "", "something in this fob.yaml is registered with another declaration already: use the registered one or another name. Only a role with `shape: full` may change it", 0}},
+		{store.ErrShapeMisfit, answer{http.StatusConflict, rejected, "", "a current value does not fit its new declaration: write one that does first, or declare a new secret", 0}},
+		{store.ErrNoExpiry, answer{http.StatusUnprocessableEntity, rejected, "", "this needs an expiry date in the future: run `fob set` with --expires, such as --expires 2030-01-31", 0}},
+		{errBadShape, answer{http.StatusBadRequest, rejected, "", "the server does not accept this shape: check fob.yaml, and that the server is not older than this fob", 0}},
 		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route", 0}},
 		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry", 0}},
 		{store.ErrInvalid, answer{http.StatusBadRequest, rejected, "", "not accepted: names are 1 to 63 lowercase letters, digits, dots, dashes or underscores; a version needs at least one field and at most 64 KiB; versions start at 1", 0}},
