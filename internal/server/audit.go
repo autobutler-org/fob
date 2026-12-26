@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -48,7 +49,7 @@ func (s *Server) auditFailure(ctx context.Context, entry *store.Entry, err error
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureTimeout)
 	defer cancel()
 	isFault := failed.outcome == telemetry.OutcomeFault
-	auditErr := s.store.Record(ctx, entry)
+	auditErr := s.recordFailure(ctx, entry)
 	if auditErr != nil || isFault && errors.Is(err, store.ErrAudit) {
 		s.telemetry.AuditFailure(ctx)
 	}
@@ -56,6 +57,16 @@ func (s *Server) auditFailure(ctx context.Context, entry *store.Entry, err error
 		return auditErr
 	}
 	return err
+}
+
+func (s *Server) recordFailure(ctx context.Context, entry *store.Entry) error {
+	select {
+	case s.failures <- struct{}{}:
+		defer func() { <-s.failures }()
+		return s.store.Record(ctx, entry)
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", store.ErrAudit, ctx.Err())
+	}
 }
 
 // sealAudit seals the audit log now and then until ctx ends or stop is called.
