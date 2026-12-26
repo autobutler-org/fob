@@ -1,12 +1,42 @@
 # fob
 
-A small, self-hosted secret store, meant to replace HashiCorp Vault.
+A small, self-hosted secret store, meant to replace HashiCorp Vault. One binary, `fob`, is both the server and the CLI.
 
+- The same shape of secrets in development, staging and production, with different values
+- One file in a repository that declares the secrets it needs, for local development and deployed environments
 - OIDC login mapping for GitHub Actions workflows and Kubernetes service accounts
 - Scheduled rotation, and alerts for secrets that are about to expire
 - Arbitrary metadata on every secret
-- One file in a repository that declares the secrets it needs, for local development and deployed environments
-- Post-quantum encryption of stored secrets
+- A stateless server: run as many replicas as you need, with Postgres holding all the state
 
-Fob is in design. Nothing here runs yet. The [issues](https://github.com/autobutler-org/fob/issues) hold the build
-order.
+**Fob is under construction. Do not keep real secrets in it.** The
+[issues](https://github.com/autobutler-org/fob/issues) hold the build order, and
+[docs/design.md](docs/design.md) says where the design is.
+
+## What the post-quantum claim covers
+
+This is what v1 is designed to do, not what runs today.
+
+**Covered.** Fob requires hybrid post-quantum key exchange for client connections, uses AES-256 at rest, and encrypts
+backups to hybrid post-quantum recovery keys.
+
+**Not covered.** OIDC token and certificate signatures are classical, as are any provider APIs that do not support
+hybrid TLS. The connection from Fob to Postgres uses whatever key exchange the Postgres server supports. Secret values
+and custom metadata are encrypted before they are sent to Postgres; names, dates and version numbers are not.
+
+Encryption at rest is symmetric, so it has nothing for a quantum computer to break with Shor's algorithm. Fob does not
+add a post-quantum algorithm there, because it would protect nothing.
+
+## Development
+
+You need Go and GNU Make 3.82 or newer (`brew install make` on macOS, then `gmake`). The pinned Go toolchain downloads
+itself.
+
+```sh
+make setup
+make build
+./build/fob --help
+make check
+```
+
+`make help` lists every target. [AGENTS.md](AGENTS.md) has the conventions.

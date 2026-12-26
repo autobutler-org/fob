@@ -1,0 +1,15 @@
+$ fob help
+exit 0
+--- stdout
+fob is a small, self-hosted secret store.
+
+Usage:
+  fob <command> [arguments]
+  fob help [command]
+  fob [-h | --help]
+
+Commands:
+  version  Print the version stamped into this binary.
+
+Run 'fob <command> --help' for a command's usage.
+--- stderr
