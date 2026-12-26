@@ -1,0 +1,6 @@
+$ fob nope
+exit 2
+--- stdout
+--- stderr
+fob: unknown command "nope"
+Run 'fob --help' for usage.
