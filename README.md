@@ -39,4 +39,6 @@ make build
 make check
 ```
 
+The database tests need Docker: `make serve/postgres`, then `make test/db`.
+
 `make help` lists every target. [AGENTS.md](AGENTS.md) has the conventions.

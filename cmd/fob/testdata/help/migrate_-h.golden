@@ -1,0 +1,14 @@
+$ fob migrate -h
+exit 0
+--- stdout
+usage: fob migrate
+
+Apply every pending migration to the database. The migrations are built into
+this binary. It is safe to run from several servers at once and to repeat.
+
+Environment:
+  FOB_DATABASE_URL
+      The postgres:// URL of the store's database. It is not a flag because it
+      can hold a password. It must have sslmode=verify-full, or sslmode=disable
+      for a database on this machine.
+--- stderr

@@ -38,6 +38,12 @@ DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 GOLINT_ARGS ?= --config .golangci.yml
 
+# The development Postgres from compose.yaml. CI runs the same user, password and
+# database as a service container, so this URL reaches both.
+POSTGRES_PORT ?= 5432
+export POSTGRES_PORT
+TEST_DATABASE_URL ?= postgres://fob:fob@127.0.0.1:$(POSTGRES_PORT)/fob?sslmode=disable
+
 # Rejected in a pull request's title, description, and commit messages.
 ATTRIBUTION_PATTERN := generated (with|by) \[?claude|co-authored-by:.*(claude|anthropic)|claude\.ai/code/session_
 
@@ -48,6 +54,19 @@ setup: ## Download modules and build the dev tools pinned in go.mod
 	$(GO) mod download
 	$(GO) build tool
 	echo "Ready. Run \`make help\` to see the targets."
+
+.PHONY: serve/postgres
+serve/postgres: ## Start the development Postgres from compose.yaml in the background (stop: make clean/postgres)
+	if ! docker info >/dev/null 2>&1; then
+		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make serve/postgres\` again."
+		exit 1
+	fi
+	docker compose up --detach --wait postgres
+	echo "Postgres is up on 127.0.0.1:$(POSTGRES_PORT). Run \`make test/db\`, or export FOB_DATABASE_URL='$(TEST_DATABASE_URL)'."
+
+.PHONY: clean/postgres
+clean/postgres: ## Stop the development Postgres and keep its data
+	docker compose down
 
 ##@ Build
 
@@ -80,6 +99,11 @@ test: ## Run the tests
 test/race: ## Run the tests with the race detector
 	$(GO) test -race ./...
 
+# -count=1 because the database is not an input go's test cache can see.
+.PHONY: test/db
+test/db: ## Run every test, the database tests included, against Postgres (start it with make serve/postgres)
+	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' $(GO) test -race -count=1 ./...
+
 .PHONY: test/golden
 test/golden: ## Rewrite the CLI's golden files (cmd/fob/testdata) from the current output; review the diff
 	UPDATE_GOLDEN=1 $(GO) test -count=1 ./cmd/fob
@@ -87,7 +111,7 @@ test/golden: ## Rewrite the CLI's golden files (cmd/fob/testdata) from the curre
 ##@ Code Quality
 
 .PHONY: check
-check: check/format check/tidy check/lint test ## Check formatting, tidiness, lint, and tests without changing files
+check: check/format check/tidy check/lint check/sqlc test ## Check formatting, tidiness, lint, and tests without changing files
 
 .PHONY: check/format
 check/format: ## Fail if any Go file needs formatting
@@ -100,6 +124,10 @@ check/lint: ## Run golangci-lint without fixing
 .PHONY: check/tidy
 check/tidy: ## Fail if go mod tidy would change go.mod or go.sum
 	$(GO) mod tidy -diff || { echo "go.mod and go.sum are not tidy (run \`make tidy\`)."; exit 1; }
+
+.PHONY: check/sqlc
+check/sqlc: ## Fail if the generated sqlc code in internal/db is stale
+	$(GO) tool sqlc diff || { echo "Generated sqlc code is stale (run \`make generate/sqlc\` and commit the result)."; exit 1; }
 
 .PHONY: check/vuln
 check/vuln: ## Fail on reachable known vulnerabilities (needs network, so not part of make check)
@@ -129,6 +157,10 @@ check/attribution: ## Fail if a pull request carries AI attribution (PR=number)
 		exit 1
 	fi
 	echo "Pull request #$(PR) carries no AI attribution."
+
+.PHONY: generate/sqlc
+generate/sqlc: ## Generate the Go code in internal/db from sql/queries and the migrations
+	$(GO) tool sqlc generate
 
 .PHONY: format
 format: ## Format Go code (gci, gofumpt, goimports)

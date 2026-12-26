@@ -1,0 +1,26 @@
+$ fob keys rotate -h
+exit 0
+--- stdout
+usage: fob keys rotate [flags]
+
+Replace the key-encryption key, and re-encrypt every data key and all metadata
+under the new one, in one transaction. Servers keep reading while it runs, and
+their writes wait for it.
+
+This does not help once someone has copied both the root key and the database.
+Replace the secrets themselves in that case.
+
+Flags:
+  --root-key-file FILE
+      the store's root key file: 32 random bytes that only its owner can read
+      (required)
+  --root-key-group-readable
+      accept a root key file its group can read, as Kubernetes mounts a secret
+      for a pod with an fsGroup
+
+Environment:
+  FOB_DATABASE_URL
+      The postgres:// URL of the store's database. It is not a flag because it
+      can hold a password. It must have sslmode=verify-full, or sslmode=disable
+      for a database on this machine.
+--- stderr

@@ -11,6 +11,14 @@ import (
 	"testing"
 )
 
+// TestMain lets a test run this binary as fob itself, to kill it partway.
+func TestMain(m *testing.M) {
+	if os.Getenv("FOB_TEST_AS_COMMAND") != "" {
+		main()
+	}
+	os.Exit(m.Run())
+}
+
 // nextStep matches an error message that says what to do next.
 var nextStep = regexp.MustCompile(`(?i)\b(run|set|pass|use|check|start|install|fix|point|log in|ask)\b`)
 
@@ -58,6 +66,9 @@ func TestHelp(t *testing.T) {
 		"fob":          nil,
 		"fob_-h":       {"-h"},
 		"fob_--help":   {"--help"},
+		"keys":         {"keys"},
+		"keys_--help":  {"keys", "--help"},
+		"keys_unknown": {"keys", "nope"},
 		"unknown":      {"nope"},
 		"unknown_flag": {"--nope"},
 		"help":         {"help"},

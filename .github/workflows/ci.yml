@@ -39,6 +39,37 @@ jobs:
           go-version-file: go.mod
       - run: make test/race
 
+  # The database tests skip without Postgres, so they run here against the oldest
+  # and newest versions Fob supports. make test/db builds the same URL a developer
+  # gets from compose.yaml.
+  test-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["17", "18"]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: fob
+          POSTGRES_PASSWORD: fob
+          POSTGRES_DB: fob
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fob -d fob"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test/db
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15

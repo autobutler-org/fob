@@ -1,0 +1,26 @@
+# Local development only: the Postgres that `make serve/postgres` starts and
+# `make test/db` uses. The credentials are throwaway and the port is bound to
+# loopback. CI runs the same user, password and database as a service container
+# (.github/workflows/ci.yml); keep the two in step.
+name: fob
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:18}
+    environment:
+      POSTGRES_USER: fob
+      POSTGRES_PASSWORD: fob
+      POSTGRES_DB: fob
+      PGDATA: /var/lib/postgresql/pgdata
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fob -d fob"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  postgres:

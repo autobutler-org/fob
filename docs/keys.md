@@ -1,0 +1,48 @@
+# Keys
+
+```text
+root key       32 random bytes in a file, never in the database
+ └─ KEK        random, one at a time; in the store row, encrypted by the root key
+     ├─ data key   random, one per secret version; encrypted by the KEK
+     │   └─ the version's fields
+     └─ each secret's metadata
+```
+
+Everything is AES-256-GCM with random nonces. Fob encrypts before it talks to Postgres, so the database, its log and its
+backups hold only ciphertext, plus names, version numbers, states and dates, which are not encrypted.
+
+Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied to
+any other place does not open. Two things are not detected: someone who can edit the database can delete rows, or put
+back an old copy of rows that belong together.
+
+## Set up
+
+```sh
+export FOB_DATABASE_URL='postgres://fob:...@db.example.com/fob?sslmode=verify-full'
+fob migrate
+fob keys init --root-key-file root.key
+```
+
+The URL must have `sslmode=verify-full`. A database on the same machine can have `sslmode=disable` instead.
+
+**Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
+
+The file must be readable only by its owner. Kubernetes mounts a secret group-readable for a pod with an `fsGroup`;
+`--root-key-group-readable` accepts that. A file everyone can read is always refused.
+
+## Change the KEK
+
+`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key and all metadata in one
+transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
+
+## Change the root key
+
+1. `fob keys reroot --root-key-file root.key --new-root-key-file new.key` writes `new.key` and changes nothing else.
+2. Give every server both files and restart them one at a time.
+3. Run the same command with `--servers-have-both`.
+4. Remove the old key from every server. Keep it for as long as you keep database backups made under it.
+
+A server that does not hold the new key cannot read anything after step 3. It recovers once it is given the key.
+
+If someone copied the root key and the database, changing keys does not help: they can already read what they copied.
+Replace the secrets themselves.
