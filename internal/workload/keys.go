@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/config"
+	"github.com/autobutler-org/fob/internal/hostkey"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
 )
@@ -49,6 +50,7 @@ type keySet struct {
 
 type issuer struct {
 	config.Issuer
+	name      string // in the config
 	transport http.RoundTripper
 	observe   Observe
 	// account is where Kubernetes puts the server's own service account.
@@ -61,8 +63,8 @@ type issuer struct {
 	now   func() time.Time
 }
 
-func newIssuer(cfg config.Issuer, transport http.RoundTripper, observe Observe) *issuer {
-	return &issuer{Issuer: cfg, transport: transport, observe: observe, account: "/var/run/secrets/kubernetes.io/serviceaccount", now: time.Now}
+func newIssuer(name string, cfg config.Issuer, transport http.RoundTripper, observe Observe) *issuer {
+	return &issuer{Issuer: cfg, name: name, transport: transport, observe: observe, account: "/var/run/secrets/kubernetes.io/serviceaccount", now: time.Now}
 }
 
 // Check fetches the keys now.
@@ -116,6 +118,13 @@ func (i *issuer) refresh(ctx context.Context) error {
 }
 
 func (i *issuer) fetch(ctx context.Context) (*keySet, error) {
+	if i.HostKey != "" {
+		public, err := hostkey.ParsePublic(i.HostKey)
+		if err != nil {
+			return nil, fmt.Errorf("host_key: %w", err)
+		}
+		return &keySet{issuer: i.name, byID: map[string][]crypto.PublicKey{hostkey.ID(public): {public}}}, nil
+	}
 	if i.KeysFile != "" {
 		raw, err := os.ReadFile(i.KeysFile)
 		if err != nil {

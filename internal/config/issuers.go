@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/autobutler-org/fob/internal/hostkey"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
 )
@@ -22,7 +23,7 @@ const (
 )
 
 // Issuer signs the tokens of workloads. It is GitHub Actions unless Kubernetes
-// is set.
+// or HostKey is set.
 type Issuer struct {
 	// URL is the exact iss of its tokens. An in-cluster issuer's is asked of
 	// the cluster.
@@ -35,6 +36,9 @@ type Issuer struct {
 	// KeysFile holds the signing keys as a JWK set, for an issuer that the
 	// server cannot reach. Otherwise they are found by discovery.
 	KeysFile string `yaml:"keys_file"`
+	// HostKey is the public Ed25519 key of a Linux host, which signs its own
+	// tokens. The issuer's name is the host's.
+	HostKey string `yaml:"host_key"`
 	// RepositoryOwnerID is the owner of every repository a GitHub issuer's
 	// roles are for.
 	RepositoryOwnerID string `yaml:"repository_owner_id"`
@@ -42,7 +46,10 @@ type Issuer struct {
 
 // Method is the Session.Method of the issuer's workloads.
 func (i Issuer) Method() string {
-	if i.Kubernetes != "" {
+	switch {
+	case i.HostKey != "":
+		return store.MethodHost
+	case i.Kubernetes != "":
 		return store.MethodKubernetes
 	}
 	return store.MethodGitHub
@@ -53,6 +60,15 @@ func (i Issuer) validate() error {
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if i.Audience == "" {
 		fail("audience is required: use this server's address, such as https://fob.example.com")
+	}
+	if i.HostKey != "" {
+		if _, err := hostkey.ParsePublic(i.HostKey); err != nil {
+			fail("host_key: %w", err)
+		}
+		if i.URL != "" || i.Kubernetes != "" || i.KeysFile != "" || i.RepositoryOwnerID != "" {
+			fail("host_key is for a host, which needs only that and audience: remove the rest")
+		}
+		return errors.Join(errs...)
 	}
 	switch i.Kubernetes {
 	case "", External:
@@ -124,8 +140,14 @@ const (
 // or run what they wrote.
 var untrustedEvents = []string{"pull_request", "pull_request_target", "issue_comment", "workflow_run"}
 
-// expand adds the roles that projects stand for, and the owner that a GitHub
-// issuer sets for all its roles.
+// hostClaims are the claims of a role for a host. Its key says which host it
+// is, and nothing else it could sign proves anything.
+func hostClaims(issuer string) map[string]policy.Values {
+	return map[string]policy.Values{"sub": {issuer}}
+}
+
+// expand adds the roles that projects stand for, the owner that a GitHub
+// issuer sets for all its roles, and the claims of roles for hosts.
 func (c *Config) expand() error {
 	var errs []error
 	roles := maps.Clone(c.Roles)
@@ -140,6 +162,11 @@ func (c *Config) expand() error {
 		errs = append(errs, prefix("projects: "+name, c.addProject(roles, name)))
 	}
 	for name, role := range roles {
+		if c.Issuers[role.Issuer].HostKey != "" && len(role.Claims) == 0 {
+			role.Claims = hostClaims(role.Issuer)
+			roles[name] = role
+			continue
+		}
 		owner := c.Issuers[role.Issuer].RepositoryOwnerID
 		if _, ok := role.Claims[claimOwner]; ok || owner == "" || len(role.Claims) == 0 {
 			continue
@@ -239,6 +266,12 @@ func (c Config) checkWorkloadRole(r policy.Role) error {
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if issuer.Audience == "" {
 		fail("the issuer %s has no audience", r.Issuer)
+	}
+	if issuer.HostKey != "" {
+		if !maps.EqualFunc(r.Claims, hostClaims(r.Issuer), slices.Equal) {
+			fail("claims say nothing about a host, which can sign any: remove them, since its key is enough")
+		}
+		return errors.Join(errs...)
 	}
 	if issuer.Kubernetes != "" {
 		if len(r.Claims["sub"]) == 0 {

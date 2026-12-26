@@ -398,10 +398,12 @@ func TestCanaries(t *testing.T) {
 	signed := func(changes map[string]any) string { return w.job.Sign(t, test.With(claims, changes)) }
 	goodJWT, expiredJWT, otherJWT := signed(nil), signed(map[string]any{"exp": 1}), signed(map[string]any{"environment": "canary-github-environment"})
 	unknownJWT := test.RSA(t, "canary-kid").Sign(t, claims)
+	hostJWT, longJWT := w.web1.Sign(t, test.With(test.HostClaims("web1"), map[string]any{"jti": "canary-host"})), w.web1.Sign(t, test.With(test.HostClaims("web1"), map[string]any{"exp": time.Now().Add(time.Hour).Unix()}))
 	badJWT := signed(map[string]any{"aud": "canary-audience"})
 	markers := []string{
 		"canary-repository", "canary-run", "canary-sub", "canary-actor", "canary-github-environment", "canary-kid", "canary-audience", "canary-workload",
 		"canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
+		"canary-host", hostJWT, longJWT, w.web1.ID, site.cfg.Issuers["web1"].HostKey, "demo-web1",
 		"canary-value", "canary-field", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
@@ -457,6 +459,14 @@ func TestCanaries(t *testing.T) {
 	s.want(t, 200, "GET", "/v1/auth/token/lookup-self", s.want(t, 200, "POST", "/v1/auth/github/login", "", workloadBody("demo/deploy/prod", goodJWT)).token(t), "")
 	s.want(t, 401, "POST", "/v1/auth/canary-issuer/login", "", workloadBody("canary-workload", goodJWT))
 	s.want(t, 200, "POST", "/v1/auth/cluster/login", "", workloadBody("demo/workload/prod", w.here.Sign(t, test.Kubernetes(clusterISS, "demo", "app"))))
+	host := s.want(t, 200, "POST", "/v1/auth/web1/login", "", workloadBody("demo-web1", hostJWT)).token(t)
+	markers = append(markers, host)
+	for _, body := range []string{workloadBody("demo-web1", longJWT), workloadBody("demo-web1", goodJWT), workloadBody("canary-workload", hostJWT)} {
+		s.want(t, 401, "POST", "/v1/auth/web1/login", "", body)
+	}
+	for _, r := range routes() {
+		send(r.pattern, host, good)
+	}
 	for _, r := range routes() {
 		send(r.pattern, person, good)
 	}
@@ -534,7 +544,7 @@ func TestCanaries(t *testing.T) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.assertInCatalog(t)
-	for _, method := range []string{"github", "kubernetes"} {
+	for _, method := range []string{"password", "admin", "github", "kubernetes", "host"} {
 		if !c.saw("fob.operations", "fob.auth.method", method) {
 			t.Errorf("fob.operations has no auth method %s", method)
 		}

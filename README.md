@@ -31,6 +31,7 @@ fob doctor
 ```
 
 A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob login --role quark/deploy/prod`.
+A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
 [docs/observability.md](docs/observability.md) what it reports.
@@ -42,10 +43,10 @@ Encrypted backups are designed and do not run yet.
 **Covered.** Fob requires hybrid post-quantum key exchange for client connections, uses AES-256 at rest, and encrypts
 backups to hybrid post-quantum recovery keys.
 
-**Not covered.** OIDC token and certificate signatures are classical, as are any provider APIs that do not support
-hybrid TLS. The connection from Fob to Postgres uses whatever key exchange the Postgres server supports. Secret values
-custom metadata and shapes are encrypted before they are sent to Postgres; names, dates, version numbers and how many
-fields a version has are not.
+**Not covered.** OIDC token, host token and certificate signatures are classical, as are any provider APIs that do not
+support hybrid TLS. The connection from Fob to Postgres uses whatever key exchange the Postgres server supports. Secret
+values, custom metadata and shapes are encrypted before they are sent to Postgres; names, dates, version numbers and how
+many fields a version has are not.
 
 Encryption at rest is symmetric, so it has nothing for a quantum computer to break with Shor's algorithm. Fob does not
 add a post-quantum algorithm there, because it would protect nothing.

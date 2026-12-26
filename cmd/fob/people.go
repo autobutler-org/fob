@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/client"
+	"github.com/autobutler-org/fob/internal/hostkey"
 	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/redact"
 	"golang.org/x/term"
@@ -170,7 +171,7 @@ func (a asker) newPassword(username string) (redact.Value, error) {
 func loginCommand() command {
 	const name = "login"
 	return command{
-		name: name, args: "[<username>]", summary: "Log in with a password, or as a job or pod.",
+		name: name, args: "[<username>]", summary: "Log in with a password, or as a job, pod or host.",
 		secretInput: true,
 		about: `Log in to the server in FOB_SERVER, or the one of the last login, and keep the
 session for the commands that follow. It lasts 8 hours.
@@ -181,7 +182,8 @@ input. A password is never an argument.
 
 With --role, log in as a workload, for 15 minutes. A GitHub Actions job needs
 the permission id-token: write and nothing more. A Kubernetes pod passes
---issuer, and --token-file with the path of its projected token.`,
+--issuer, and --token-file with the path of its projected token. A Linux host
+passes --issuer, and --host-key-file with the key 'fob host-key create' made.`,
 		env: clientEnv + `
   ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN
       Set by GitHub Actions in a job that may ask for a token.`,
@@ -190,10 +192,14 @@ the permission id-token: write and nothing more. A Kubernetes pod passes
 			role := fs.String("role", "", "log in as a workload with this `role` of the server config")
 			issuer := fs.String("issuer", "github", "with --role, the `name` in the server config of who signs the token")
 			tokenFile := fs.String("token-file", "", "with --role, read the token from this `file` and do not ask GitHub")
-			audience := fs.String("audience", "", "with --role, the `audience` to ask GitHub for, if it is not the server's address")
+			hostKeyFile := fs.String("host-key-file", "", "with --role, sign the token with the host key in this `file`")
+			audience := fs.String("audience", "", "with --role, the `audience` the token is for, if it is not the server's address")
 			return func(ctx context.Context, args []string, s streams) int {
-				workload := false
-				fs.Visit(func(f *flag.Flag) { workload = workload || f.Name != "setup" })
+				workload, issuerSet := false, false
+				fs.Visit(func(f *flag.Flag) {
+					workload = workload || f.Name != "setup"
+					issuerSet = issuerSet || f.Name == "issuer"
+				})
 				if workload {
 					switch {
 					case *role == "":
@@ -202,8 +208,12 @@ the permission id-token: write and nothing more. A Kubernetes pod passes
 						return usageError(s, name, "--role is for workloads: use it without a username or --setup")
 					case *tokenFile != "" && *audience != "":
 						return usageError(s, name, "use either --token-file or --audience: a token in a file has its audience already")
+					case *tokenFile != "" && *hostKeyFile != "":
+						return usageError(s, name, "use either --token-file or --host-key-file")
+					case *hostKeyFile != "" && !issuerSet:
+						return usageError(s, name, "missing --issuer: use this host's name in the server config")
 					}
-					if err := logInWorkload(ctx, s, *issuer, *role, *tokenFile, *audience); err != nil {
+					if err := logInWorkload(ctx, s, *issuer, *role, *tokenFile, *hostKeyFile, *audience); err != nil {
 						return fail(s, name, err)
 					}
 					return 0
@@ -248,13 +258,25 @@ func keep(s streams, origin, who string, login client.Login) error {
 // maxToken is more than any platform's token has.
 const maxToken = 64 << 10
 
-func logInWorkload(ctx context.Context, s streams, issuer, role, tokenFile, audience string) error {
+func logInWorkload(ctx context.Context, s streams, issuer, role, tokenFile, hostKeyFile, audience string) error {
 	c, origin, err := loginClient()
 	if err != nil {
 		return err
 	}
+	if audience == "" {
+		audience = origin
+	}
 	var token redact.Value
-	if tokenFile != "" {
+	switch {
+	case hostKeyFile != "":
+		key, err := hostkey.Load(hostKeyFile)
+		if err != nil {
+			return err
+		}
+		if token, err = key.Token(issuer, audience); err != nil {
+			return err
+		}
+	case tokenFile != "":
 		f, err := os.Open(tokenFile)
 		if err != nil {
 			return fmt.Errorf("read the token (check that the pod mounts a projected service account token there): %w", err)
@@ -265,10 +287,7 @@ func logInWorkload(ctx context.Context, s streams, issuer, role, tokenFile, audi
 			return fmt.Errorf("read the token (check --token-file): %w", err)
 		}
 		token = redact.New(bytes.TrimSpace(raw))
-	} else {
-		if audience == "" {
-			audience = origin
-		}
+	default:
 		if token, err = client.GitHubToken(ctx, os.Getenv("FOB_CA_FILE"), audience); err != nil {
 			return err
 		}

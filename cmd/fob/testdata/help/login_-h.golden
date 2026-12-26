@@ -12,12 +12,15 @@ input. A password is never an argument.
 
 With --role, log in as a workload, for 15 minutes. A GitHub Actions job needs
 the permission id-token: write and nothing more. A Kubernetes pod passes
---issuer, and --token-file with the path of its projected token.
+--issuer, and --token-file with the path of its projected token. A Linux host
+passes --issuer, and --host-key-file with the key 'fob host-key create' made.
 
 Flags:
   --audience AUDIENCE
-      with --role, the audience to ask GitHub for, if it is not the server's
+      with --role, the audience the token is for, if it is not the server's
       address
+  --host-key-file FILE
+      with --role, sign the token with the host key in this file
   --issuer NAME
       with --role, the name in the server config of who signs the token
       (default github)
