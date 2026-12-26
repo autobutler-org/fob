@@ -1,0 +1,32 @@
+$ fob run -h
+exit 0
+--- stdout
+usage: fob run [flags] -- <command> [<argument>...]
+
+Run a command with the variables and files that the nearest fob.yaml declares.
+Fob returns the command's exit code, or 128 and the signal's number if a signal
+ended it. If a required secret is missing, nothing is started and all that is
+missing is listed.
+
+No value is written to disk, except for the entries of files. Those go into a
+private temporary directory, which is removed when the command ends. The
+variable that 'env' names there has the file's path.
+
+A variable that is already set goes before a literal in fob.yaml, and never
+before a secret. A protected environment has to be named with --env.
+
+Flags:
+  --env ENVIRONMENT
+      the environment; without it, the one in FOB_ENV or default_env
+
+Environment:
+  FOB_ENV
+      The environment to use without --env. It cannot be a protected one.
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

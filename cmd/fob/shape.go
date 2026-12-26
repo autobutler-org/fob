@@ -20,6 +20,14 @@ import (
 	"github.com/autobutler-org/fob/internal/shape"
 )
 
+const manifestEnv = `  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.`
+
 func shapeApplyCommand() command {
 	const name = "shape apply"
 	return command{
@@ -31,14 +39,10 @@ nearest fob.yaml is used, from this directory up to the top of the git repo.
 With 'shape: add' in your role this only adds: a secret that is missing from
 fob.yaml stays, and one that is registered with another declaration is refused.
 With 'shape: full', which is for the main branch, declarations are replaced and
-a secret that is missing is retired: still readable, no longer writable.`,
-		env: `  FOB_SERVER
-      The server's address, in place of the one in fob.yaml.
-  FOB_TOKEN
-      A session token to use in place of the login 'fob login' keeps. It needs
-      FOB_SERVER.
-  FOB_CA_FILE
-      A PEM file of certificate authorities to trust besides the system's.`,
+a secret that is missing is retired: still readable, no longer writable.
+
+A person has to approve fob.yaml first: see 'fob trust'.`,
+		env: manifestEnv,
 		setup: func(fs *flag.FlagSet) runner {
 			asJSON := jsonFlag(fs)
 			return func(ctx context.Context, _ []string, s streams) int {
@@ -51,18 +55,31 @@ a secret that is missing is retired: still readable, no longer writable.`,
 	}
 }
 
-func applyShape(ctx context.Context, s streams, name string, asJSON bool) error {
+// foundManifest is the fob.yaml that commands use.
+type foundManifest struct {
+	manifest.Manifest
+	raw []byte
+	// dir is its directory, without links. shown is its path for messages.
+	dir, path, shown string
+}
+
+func loadManifest() (foundManifest, error) {
+	fail := func(err error) (foundManifest, error) { return foundManifest{}, err }
 	dir, err := os.Getwd()
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	path, err := findManifest(dir)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return fail(err)
+	}
+	real, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return fail(err)
 	}
 	shown := path
 	if short, err := filepath.Rel(dir, path); err == nil {
@@ -70,16 +87,24 @@ func applyShape(ctx context.Context, s streams, name string, asJSON bool) error 
 	}
 	m, err := manifest.Parse(shown, raw)
 	if err != nil {
-		return fmt.Errorf("fix these mistakes:\n%w", err)
+		return fail(fmt.Errorf("fix these mistakes:\n%w", err))
+	}
+	return foundManifest{m, raw, real, path, shown}, nil
+}
+
+func applyShape(ctx context.Context, s streams, name string, asJSON bool) error {
+	m, err := loadManifest()
+	if err != nil {
+		return err
 	}
 	for _, warning := range m.Warnings {
 		fmt.Fprintf(s.err, "fob %s: warning: %s\n", name, warning)
 	}
-	c, err := newClientFor(m.Server)
+	c, err := approvedClient(ctx, s, name, m, true)
 	if err != nil {
 		return err
 	}
-	applied, err := c.ApplyShape(ctx, m.Project, m.Shape, commitOf(ctx, path, raw))
+	applied, err := c.ApplyShape(ctx, m.Project, m.Shape, commitOf(ctx, m.path, m.raw))
 	if client.IsStatus(err, http.StatusConflict) {
 		// The answer names nothing. Whoever may apply may also see the names.
 		if registered, readErr := c.Shape(ctx, m.Project); readErr == nil {

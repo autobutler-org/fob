@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -144,8 +145,37 @@ func fob(t *testing.T, code int, env []string, stdin string, args ...string) (st
 	return finish(t, code, process(t, env, stdin, args...), args)
 }
 
-// fobIn is fob, run in dir.
+// fobIn is fob, run in dir, whose fob.yaml the person has approved.
 func fobIn(t *testing.T, code int, dir string, env []string, args ...string) (stdout, stderr string) {
+	t.Helper()
+	return fobUnapproved(t, code, dir, approving(t, dir, env), args...)
+}
+
+// approving returns env with a home where the fob.yaml in dir is approved, if
+// it is one that can be.
+func approving(t *testing.T, dir string, env []string) []string {
+	t.Helper()
+	home := t.TempDir()
+	env = append(slices.Clone(env), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"))
+	before, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	for _, name := range []string{"FOB_SERVER", "FOB_TOKEN", "FOB_CA_FILE"} {
+		t.Setenv(name, "")
+	}
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		t.Setenv(name, value)
+	}
+	dispatch(t.Context(), []string{"trust"}, streams{in: strings.NewReader(""), out: io.Discard, err: io.Discard, tty: strings.NewReader("y\n")})
+	t.Chdir(before)
+	return env
+}
+
+// fobUnapproved is fob, run in dir.
+func fobUnapproved(t *testing.T, code int, dir string, env []string, args ...string) (stdout, stderr string) {
 	t.Helper()
 	cmd := process(t, env, "", args...)
 	cmd.Dir = dir

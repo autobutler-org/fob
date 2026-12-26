@@ -24,12 +24,16 @@ fob login sam                   # after that; fob passwd changes the password
 
 fob shape apply                 # registers the secrets that fob.yaml declares
 fob set db/dev                  # asks for the value, or reads it from standard input
+fob run -- npm start            # with the variables and files that fob.yaml declares
+eval "$(fob export)"            # or in the shell you are in, or an .envrc for direnv
 fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
 fob history db/dev
 fob rollback db/dev
 fob doctor
 ```
+
+`fob trust` approves a repo's `fob.yaml` for your login, and `fob completion bash` or `zsh` prints shell completion.
 
 A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob login --role quark/deploy/prod`.
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.

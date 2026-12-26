@@ -1,0 +1,31 @@
+$ fob export -h
+exit 0
+--- stdout
+usage: fob export [flags]
+
+Print the variables that the nearest fob.yaml declares, for sh, bash and zsh:
+
+  eval "$(fob export)"
+
+In an .envrc for direnv, use the same line. Without a terminal, run 'fob trust'
+first. If a required secret is missing, nothing is printed on standard output.
+
+A variable that is already set goes before a literal in fob.yaml, and never
+before a secret. Files are not written: use 'fob run' for a command that needs
+them. A protected environment has to be named with --env.
+
+Flags:
+  --env ENVIRONMENT
+      the environment; without it, the one in FOB_ENV or default_env
+
+Environment:
+  FOB_ENV
+      The environment to use without --env. It cannot be a protected one.
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

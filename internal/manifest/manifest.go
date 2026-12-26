@@ -98,6 +98,38 @@ var (
 	wrongLayout = regexp.MustCompile(`(?s)^cannot unmarshal !!(\S+) .*$`)
 )
 
+// reservedPrefixes and reservedNames are variables that change which code a
+// program loads, or where fob keeps a login and what it trusts. A manifest may
+// come from a stranger's repo, so it cannot set them. They are matched without
+// regard to case, because zsh ties path to PATH.
+var (
+	reservedPrefixes = []string{"LD_", "DYLD_", "GIT_", "BASH_FUNC_", "FOB_", "ACTIONS_", "NPM_CONFIG_", "CORECLR_"}
+	reservedNames    = []string{
+		"PATH", "FPATH", "CDPATH", "MODULE_PATH", "HOME", "XDG_CONFIG_HOME", "SHELL",
+		"ENV", "BASH_ENV", "ZDOTDIR", "IFS", "SHELLOPTS", "BASHOPTS", "PROMPT_COMMAND", "PROMPT", "PS0", "PS1", "PS2", "PS4", "RPROMPT", "RPS1",
+		"EDITOR", "VISUAL", "PAGER", "MANPAGER", "LESSOPEN", "LESSCLOSE", "BROWSER",
+		"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE", "PYTHONSTARTUP", "PYTHONWARNINGS", "PYTHONBREAKPOINT",
+		"PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB", "BUNDLE_GEMFILE", "GEM_HOME", "GEM_PATH", "PHPRC", "PHP_INI_SCAN_DIR",
+		"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "MAVEN_OPTS", "GRADLE_OPTS", "DOTNET_STARTUP_HOOKS",
+		"GOFLAGS", "GOTOOLCHAIN", "GOROOT", "GOENV", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_HOME", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "GCONV_PATH", "OPENSSL_CONF", "LUA_INIT", "ERL_AFLAGS", "ERL_FLAGS", "ERL_ZFLAGS", "SSH_ASKPASS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+	}
+)
+
+func reserved(name string) bool {
+	name = strings.ToUpper(name)
+	return slices.Contains(reservedNames, name) || slices.ContainsFunc(reservedPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+}
+
+// variable checks the name of a variable that where sets.
+func (p *parser) variable(line int, where, name string) {
+	switch {
+	case !variablePattern.MatchString(name):
+		p.fail(line, "%s: %q is not a variable name: use letters, digits and underscores", where, name)
+	case reserved(name):
+		p.fail(line, "%s: %s is not for fob.yaml to set, because it changes what code runs or whom a login goes to: use another name", where, name)
+	}
+}
+
 // problem is one mistake or warning, by line.
 type problem struct {
 	line int
@@ -320,9 +352,7 @@ func (p *parser) check(m *Manifest) {
 	setBy := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(m.Env)) {
 		v, line := m.Env[name], p.at("env", name)
-		if !variablePattern.MatchString(name) {
-			p.fail(line, "env: %q is not a variable name: use letters, digits and underscores", name)
-		}
+		p.variable(line, "env", name)
 		setBy[name] = "env"
 		switch {
 		case v.raw != "":
@@ -345,9 +375,7 @@ func (p *parser) check(m *Manifest) {
 		p.checkFile(m, file, &f, used)
 		if f.Env != "" {
 			line := p.at("files", file, "env")
-			if !variablePattern.MatchString(f.Env) {
-				p.fail(line, "%s: %q is not a variable name: use letters, digits and underscores", file, f.Env)
-			}
+			p.variable(line, file, f.Env)
 			if other, taken := setBy[f.Env]; taken {
 				p.fail(line, "%s: %s is set by %s already: use another variable", file, f.Env, other)
 			}

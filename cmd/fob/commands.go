@@ -28,6 +28,9 @@ type command struct {
 	// secretInput marks a command that reads a secret. An extra argument is
 	// likely to be one, so it is refused without being shown.
 	secretInput bool
+	// passthrough marks a command whose arguments are another program's. Flags
+	// after the first argument are not fob's.
+	passthrough bool
 	// env is the help's Environment section.
 	env string
 	// setup defines the command's flags on fs and returns what runs it.
@@ -42,11 +45,17 @@ type runner func(ctx context.Context, args []string, out streams) int
 type streams struct {
 	in       io.Reader
 	out, err io.Writer
+	// tty is where a person answers questions that are asked on err. It is nil
+	// when there is nobody to ask.
+	tty io.Reader
 }
 
 // commands is the command table, in the order help lists it.
 func commands() []command {
 	return []command{
+		runCommand(),
+		exportCommand(),
+		trustCommand(),
 		getCommand(),
 		setCommand(),
 		lsCommand(),
@@ -77,6 +86,7 @@ func commands() []command {
 		keysNewSessionKeyCommand(),
 		hostKeyCreateCommand(),
 		migrateCommand(),
+		completionCommand(),
 		versionCommand(),
 	}
 }
@@ -189,6 +199,10 @@ func (c command) run(ctx context.Context, args []string, s streams) int {
 		if fs.NArg() == 0 {
 			break
 		}
+		if c.passthrough {
+			positional = fs.Args()
+			break
+		}
 		positional = append(positional, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
@@ -227,6 +241,9 @@ func (c command) usage() string {
 	fs.VisitAll(func(*flag.Flag) { hasFlags = true })
 	if hasFlags {
 		synopsis += " [flags]"
+	}
+	if c.passthrough {
+		synopsis += " --"
 	}
 	if c.args != "" {
 		synopsis += " " + c.args
