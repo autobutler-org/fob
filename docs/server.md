@@ -58,9 +58,10 @@ A `shape` rule has only `project` beside it, and it shows and changes no values.
 What no rule allows is denied. Environments are listed by name, so a new one starts closed. Roles come only from this
 file: someone who can write to the database cannot give themselves one. Restart the servers after changing it.
 
-`people` lists the usernames that hold a role, and a person has everything all their roles allow. `accounts: true`
-allows the `fob user` and `fob session` commands. Someone who can reset a password can log in as its owner, so
-**`accounts` is worth every role any person holds**.
+A role is for people, or for the workloads of [an issuer](#github-actions-and-kubernetes). `people` lists
+the usernames that hold a role, and a person has everything all their roles allow. `accounts: true` allows the
+`fob user` and `fob session` commands. Someone who can reset a password can log in as its owner, so **`accounts` is
+worth every role any person holds**.
 
 Someone who may not see a secret gets the same answer whether or not it exists.
 
@@ -95,6 +96,98 @@ balancer's address, and its limit. Every client in a listed network can claim an
 
 A server hashes at most four passwords at a time, 64 MiB each, and logins use at most half of its database connections,
 so a flood of them does not hold up reads. More have to wait, and get a 503 after two seconds.
+
+## GitHub Actions and Kubernetes
+
+Jobs and pods log in with the token their platform signs for them, so there is no Fob password to store. An issuer says
+whose tokens to believe, and a project maps GitHub environments and Kubernetes namespaces to Fob environments:
+
+```yaml
+issuers:
+  github:                                              # projects use this name
+    url: https://token.actions.githubusercontent.com   # the exact iss of its tokens
+    audience: https://fob.example.com                  # use this server's address
+    repository_owner_id: "7890"                        # for every role of this issuer
+  cluster:
+    kubernetes: in-cluster                             # the cluster this server runs in
+    audience: https://fob.example.com
+  other:
+    kubernetes: external                               # any other cluster
+    url: https://kubernetes.default.svc.cluster.local
+    audience: https://fob.example.com
+    keys_file: /etc/fob/other.jwks                     # when the server cannot reach url
+projects:
+  quark:
+    github:
+      repository_id: "123456"                          # both IDs: gh api repos/OWNER/NAME --jq '.id, .owner.id'
+      environments: {staging: staging, production: prod}   # GitHub name: Fob name
+      refs: [refs/heads/main]                          # default
+    kubernetes:
+      issuer: cluster
+      service_account: quark
+      namespaces: {quark-staging: staging, quark: prod}
+```
+
+A project stands for these roles. `fob doctor --roles` prints them in full.
+
+| Role | Who can take it | Allows |
+| --- | --- | --- |
+| `quark/deploy/prod` | A job in a GitHub environment mapped to `prod`, on one of `refs`, started by `push` or `workflow_dispatch` | `read` in `prod` |
+| `quark/main` | Any job on one of `refs`, started the same ways | `check` in every environment the project maps, and `shape: full` |
+| `quark/pull-request` | A `pull_request` job | `check` in every environment the project maps |
+| `quark/workload/prod` | The service account in a namespace mapped to `prod` | `read` in `prod` |
+
+A job logs in and then uses Fob as a person does:
+
+```yaml
+permissions: {id-token: write}
+environment: production
+env: {FOB_SERVER: https://fob.example.com}
+steps:
+  - run: fob login --role quark/deploy/prod
+  - run: fob get quark/db/prod
+```
+
+A pod needs a projected service account token with Fob's audience, and somewhere to keep the login (`XDG_CONFIG_HOME`):
+
+```sh
+fob login --issuer cluster --role quark/workload/prod --token-file /var/run/secrets/fob/token
+```
+
+The API is Vault's: `POST /v1/auth/ISSUER/login` with a `role` and a `jwt`. A session lasts 15 minutes, so a job or a
+pod can keep access for that long after it is gone, on top of what is left of its token.
+
+A role of your own names an issuer and `claims` in place of `people`. Every claim must match, exactly; a list means any
+one of its values, and there are no patterns:
+
+```yaml
+roles:
+  release:
+    issuer: github
+    claims: {repository_id: "123456", event_name: push, ref: [refs/heads/main, refs/heads/next]}
+    allow: [{project: quark, env: [prod], can: write}]
+```
+
+The server does not start with a role that lets in more than it seems to:
+
+- its issuer has no `audience`
+- for GitHub, `claims` lack `repository_id`, an owner ID, `event_name`, or all of `environment`, `ref` and
+  `job_workflow_ref` (a role that only checks, or adds to the shape, may name just the event `pull_request`)
+- for GitHub, it reads or writes, or has `shape: full`, and lists `pull_request`, `pull_request_target`, `issue_comment` or `workflow_run`.
+  `allow_untrusted_events: true` allows that, and then **whoever can cause the event may get the values** or
+  retire secrets
+- for Kubernetes, `claims` lack an exact `sub`
+
+GitHub's `sub` is never needed. It has several formats, and a repository can change its own.
+
+**Keys.** Each server gets an issuer's keys at the first login and again every hour, so a key the issuer has withdrawn
+stops working within the hour if the issuer can be reached. A token signed with an unknown key makes it ask again, at
+most once a minute. While no keys were ever fetched, logins get a 503 and it asks every ten seconds. Clusters can have
+the same `iss`; the name in the config says whose keys count. For `keys_file`, use the output of
+`kubectl get --raw /openid/v1/jwks`, and replace the file when that cluster's keys change; no restart is needed.
+
+**Limits.** After 30 refused logins in 15 minutes for one role from one address, more get a 429. Logins that succeed do
+not count.
 
 ## Sessions without a login
 

@@ -17,7 +17,7 @@ Commands:
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
   shape apply           Register the secrets that fob.yaml declares.
-  login                 Log in with a username and password.
+  login                 Log in with a password, or as a job or pod.
   logout                End the session and forget the login.
   passwd                Change your password.
   whoami                Show the login in use.

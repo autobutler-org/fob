@@ -14,6 +14,7 @@ import (
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
+	"github.com/autobutler-org/fob/internal/workload"
 )
 
 var (
@@ -57,6 +58,11 @@ func answerFor(ctx context.Context, err error) answer {
 		{store.ErrNoSession, answer{http.StatusUnauthorized, denied, reasonBadToken, "this session has ended or never existed: log in again", 0}},
 		{errDenied, answer{http.StatusForbidden, denied, reasonNotAllowed, "your role does not allow this, or there is no such secret: ask whoever keeps the server config", 0}},
 		{store.ErrLogin, answer{http.StatusUnauthorized, denied, reasonBadLogin, "login failed: check the username and the password or setup code, or ask an operator for `fob user reset`", 0}},
+		{workload.ErrToken, answer{http.StatusUnauthorized, denied, reasonBadJWT, "the server refused this token: check that it is from the issuer in the server config, and made for the audience there", 0}},
+		{workload.ErrExpired, answer{http.StatusUnauthorized, denied, reasonExpiredJWT, "this token has expired: ask for a new one, and check the clocks", 0}},
+		{workload.ErrUnknownKey, answer{http.StatusUnauthorized, denied, reasonUnknownKey, "this token's signing key is unknown: if the issuer has changed its keys, wait a minute and try again, or ask whoever keeps the server config to replace keys_file", 0}},
+		{workload.ErrClaims, answer{http.StatusUnauthorized, denied, reasonBadClaims, "this token cannot take that role, or there is no such role or issuer: ask whoever keeps the server config to compare the role's claims with `fob doctor --roles`", 0}},
+		{workload.ErrUnavailable, answer{http.StatusServiceUnavailable, fault, "issuer_unavailable", "the server cannot get the issuer's keys: try again, and if it goes on, ask whoever runs the server to check `fob doctor --config`", 10 * time.Second}},
 		{password.ErrBusy, answer{http.StatusServiceUnavailable, telemetry.OutcomeThrottled, "", "too many people are logging in: try again", time.Second}},
 		{password.ErrWeak, answer{http.StatusBadRequest, rejected, "", "use a password of 15 to 128 characters that does not contain the username", 0}},
 		{store.ErrTaken, answer{http.StatusConflict, rejected, "", "that username has an account already, and usernames are not reused: use another, or `fob user reset`", 0}},

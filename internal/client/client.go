@@ -1,7 +1,7 @@
 // Package client talks to a Fob server's API. It sends its token to the one
 // server it was made for and nowhere else: only over TLS with hybrid
-// post-quantum key exchange, and never along a redirect. It sends no
-// telemetry.
+// post-quantum key exchange, and never along a redirect. It can also ask
+// GitHub Actions for the token of the job it runs in. It sends no telemetry.
 package client
 
 import (
@@ -50,24 +50,38 @@ func New(address, caFile string, token redact.Value) (*Client, error) {
 	}
 	cfg := hybridtls.Config()
 	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("read the certificate authority file: %w", err)
-		}
-		if cfg.RootCAs, err = x509.SystemCertPool(); err != nil {
-			cfg.RootCAs = x509.NewCertPool()
-		}
-		if !cfg.RootCAs.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s holds no PEM certificate: point FOB_CA_FILE at the authority that signed the server's certificate", caFile)
+		if cfg.RootCAs, err = authorities(caFile); err != nil {
+			return nil, err
 		}
 	}
+	return &Client{origin: origin, token: token, retryFor: retryFor, http: httpClient(cfg)}, nil
+}
+
+func httpClient(cfg *tls.Config) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = cfg
-	return &Client{origin: origin, token: token, retryFor: retryFor, http: &http.Client{
+	return &http.Client{
 		Transport:     transport,
 		Timeout:       time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}
+}
+
+// authorities returns the system's certificate authorities and those in the
+// file.
+func authorities(caFile string) (*x509.CertPool, error) {
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the certificate authority file: %w", err)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil {
+		pool = x509.NewCertPool()
+	}
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("%s holds no PEM certificate: point FOB_CA_FILE at the authority that signed the server's certificate", caFile)
+	}
+	return pool, nil
 }
 
 // Origin checks address and returns it in the one form a login is kept under.
@@ -339,15 +353,20 @@ type Login struct {
 
 // LogIn exchanges a password for a session.
 func (c *Client) LogIn(ctx context.Context, username string, password redact.Value) (Login, error) {
-	return c.login(ctx, map[string]string{"username": username, "password": string(password.Reveal())})
+	return c.login(ctx, "/v1/fob/login", map[string]string{"username": username, "password": string(password.Reveal())})
 }
 
 // SetUp uses a one-time code to set a password, and starts a session.
 func (c *Client) SetUp(ctx context.Context, username string, code, password redact.Value) (Login, error) {
-	return c.login(ctx, map[string]string{"username": username, "setup_code": string(code.Reveal()), "new_password": string(password.Reveal())})
+	return c.login(ctx, "/v1/fob/login", map[string]string{"username": username, "setup_code": string(code.Reveal()), "new_password": string(password.Reveal())})
 }
 
-func (c *Client) login(ctx context.Context, in map[string]string) (Login, error) {
+// LogInWorkload exchanges a token that issuer signed for a session with role.
+func (c *Client) LogInWorkload(ctx context.Context, issuer, role string, token redact.Value) (Login, error) {
+	return c.login(ctx, "/v1/auth/"+url.PathEscape(issuer)+"/login", map[string]string{"role": role, "jwt": string(token.Reveal())})
+}
+
+func (c *Client) login(ctx context.Context, path string, in map[string]string) (Login, error) {
 	var out struct {
 		Auth struct {
 			Token   string    `json:"client_token"`
@@ -355,7 +374,7 @@ func (c *Client) login(ctx context.Context, in map[string]string) (Login, error)
 			Roles   []string  `json:"policies"`
 		} `json:"auth"`
 	}
-	err := c.Do(ctx, http.MethodPost, "/v1/fob/login", in, &out)
+	err := c.Do(ctx, http.MethodPost, path, in, &out)
 	return Login{redact.New([]byte(out.Auth.Token)), out.Auth.Expires, out.Auth.Roles}, err
 }
 

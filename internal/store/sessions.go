@@ -34,8 +34,16 @@ const tokenPrefix = "fob_"
 
 // NewSession issues a session and returns its token, which is not stored and
 // cannot be shown again.
-func (s *Store) NewSession(ctx context.Context, method, identity, role string, ttl time.Duration) (redact.Value, Session, error) {
-	return s.newSession(ctx, db.New(s.pool), method, identity, role, ttl)
+func (s *Store) NewSession(ctx context.Context, method, identity, role string, ttl time.Duration) (token redact.Value, session Session, err error) {
+	// In a write, so that the session key cannot be replaced meanwhile.
+	err = s.inAccounts(ctx, func(q *db.Queries, _ kek, _ hashes) error {
+		token, session, err = s.newSession(ctx, q, method, identity, role, ttl)
+		return err
+	})
+	if err != nil {
+		return redact.Value{}, Session{}, err
+	}
+	return token, session, nil
 }
 
 func (s *Store) newSession(ctx context.Context, q *db.Queries, method, identity, role string, ttl time.Duration) (redact.Value, Session, error) {

@@ -30,12 +30,14 @@ fob rollback db/dev
 fob doctor
 ```
 
+A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob login --role quark/deploy/prod`.
+
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys, and
 [docs/observability.md](docs/observability.md) what it reports.
 
 ## What the post-quantum claim covers
 
-Encrypted backups and OIDC login are designed and do not run yet.
+Encrypted backups are designed and do not run yet.
 
 **Covered.** Fob requires hybrid post-quantum key exchange for client connections, uses AES-256 at rest, and encrypts
 backups to hybrid post-quantum recovery keys.

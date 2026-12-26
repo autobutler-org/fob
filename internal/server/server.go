@@ -7,7 +7,8 @@
 // promised.
 //
 // A Server keeps no state that another one would need: sessions and secrets
-// are read from Postgres on every request.
+// are read from Postgres on every request. It remembers the public keys of
+// issuers, which any server can fetch again.
 package server
 
 import (
@@ -30,6 +31,7 @@ import (
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
+	"github.com/autobutler-org/fob/internal/workload"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pires/go-proxyproto"
 )
@@ -49,6 +51,7 @@ type Server struct {
 	pool      *pgxpool.Pool
 	roles     map[string]policy.Role
 	accounts  *account.Service
+	workloads *workload.Service
 	telemetry *telemetry.Telemetry
 	stopping  atomic.Bool
 	health    health
@@ -58,10 +61,12 @@ type Server struct {
 // the requests in progress finish. It calls ready with the API's address once
 // it listens.
 func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready func(net.Addr)) error {
-	return run(ctx, cfg, tel, password.New(password.Standard, tel.HashWait), ready)
+	return run(ctx, cfg, tel, password.New(password.Standard, tel.HashWait), nil, ready)
 }
 
-func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hasher *password.Hasher, ready func(net.Addr)) (err error) {
+// run is Run with the parts that tests replace. issuers is how to reach the
+// issuers of workload tokens, nil for the default.
+func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hasher *password.Hasher, issuers http.RoundTripper, ready func(net.Addr)) (err error) {
 	log := tel.Logger()
 	var pool *pgxpool.Pool
 	defer func() {
@@ -92,7 +97,14 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
-	s := &Server{store: st, pool: pool, roles: cfg.Roles, telemetry: tel, accounts: account.New(st, hasher, cfg.Database.Pool)}
+	workloads, err := workload.New(cfg, st, issuers, tel.ProviderRequest)
+	if err != nil {
+		return err
+	}
+	s := &Server{
+		store: st, pool: pool, roles: cfg.Roles, telemetry: tel,
+		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
+	}
 
 	if err := tel.WatchSecrets(s.countSecrets); err != nil {
 		return err

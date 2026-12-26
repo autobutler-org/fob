@@ -1,0 +1,161 @@
+// Package workload logs in GitHub Actions jobs and Kubernetes pods with the
+// tokens their platform signs for them. It checks a token with its issuer's
+// keys, then the claims a role asks for. Which roles there are is in
+// internal/config, and sessions and the counts of failed logins are in
+// internal/store.
+//
+// The only thing a Service remembers is the issuers' public keys, which any
+// server can fetch again.
+package workload
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/autobutler-org/fob/internal/account"
+	"github.com/autobutler-org/fob/internal/config"
+	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/store"
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
+)
+
+// sessionTTL is how long a workload's session lasts. A pod or a job can keep
+// access for this long after it is gone, on top of what is left of its token.
+const sessionTTL = 15 * time.Minute
+
+var (
+	// ErrToken is returned for a token that is malformed, has a wrong
+	// signature or algorithm, or is for another issuer or audience.
+	ErrToken = errors.New("the token is not valid")
+	// ErrExpired is returned for a token that was good.
+	ErrExpired = errors.New("the token has expired")
+	// ErrUnknownKey is returned for a token signed with a key that the issuer
+	// is not known to have.
+	ErrUnknownKey = errors.New("the token's signing key is unknown")
+	// ErrClaims is returned when the role is not for this token, or there is
+	// no such role or issuer.
+	ErrClaims = errors.New("the token cannot take this role")
+	// ErrUnavailable is returned while an issuer's keys were never fetched.
+	ErrUnavailable = errors.New("the issuer's keys are not available")
+)
+
+// algorithms are the signatures accepted. "none" and the ones that use a
+// shared secret are not among them.
+var algorithms = []jose.SignatureAlgorithm{jose.RS256, jose.ES256}
+
+// Observe is told of each request for an issuer's keys: the issuer's kind, how
+// long it took, and whether it worked.
+type Observe func(ctx context.Context, provider string, took time.Duration, ok bool)
+
+// Service logs workloads in on one server.
+type Service struct {
+	store   *store.Store
+	roles   map[string]policy.Role
+	issuers map[string]*issuer
+}
+
+// New returns a Service for the issuers and roles of cfg. It reads key files,
+// and leaves other issuers for the first login, so that a server starts while
+// one is down. transport is for reaching issuers, nil for the default.
+func New(cfg config.Config, st *store.Store, transport http.RoundTripper, observe Observe) (*Service, error) {
+	s := &Service{store: st, roles: cfg.Roles, issuers: make(map[string]*issuer, len(cfg.Issuers))}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Issuers)) {
+		i := newIssuer(cfg.Issuers[name], transport, observe)
+		if i.KeysFile != "" {
+			if err := i.Check(context.Background()); err != nil {
+				return nil, fmt.Errorf("issuers: %s: %w", name, err)
+			}
+		}
+		s.issuers[name] = i
+	}
+	return s, nil
+}
+
+// Check fetches the keys of one issuer and says what is wrong if it cannot.
+func Check(ctx context.Context, cfg config.Issuer) error {
+	return newIssuer(cfg, nil, func(context.Context, string, time.Duration, bool) {}).Check(ctx)
+}
+
+// Method returns the Session.Method of issuer's workloads, or "none" if there
+// is no such issuer.
+func (s *Service) Method(issuer string) string {
+	if i, ok := s.issuers[issuer]; ok {
+		return i.Method()
+	}
+	return "none"
+}
+
+// Login checks that token was signed by issuer and can take role, and starts a
+// session. remote is the client's address and port.
+func (s *Service) Login(ctx context.Context, issuer, role string, token redact.Value, remote string) (redact.Value, store.Session, error) {
+	from := store.WorkloadSource{Address: account.Network(remote)}
+	i := s.issuers[issuer]
+	if i != nil {
+		from.Issuer = issuer
+		if s.roles[role].Issuer == issuer {
+			from.Role = role
+		}
+	}
+	if err := s.store.CheckWorkloadLimit(ctx, from); err != nil {
+		return redact.Value{}, store.Session{}, err
+	}
+	identity, err := s.check(ctx, i, issuer, role, token)
+	if errors.Is(err, ErrUnavailable) {
+		return redact.Value{}, store.Session{}, err
+	}
+	if err != nil {
+		return redact.Value{}, store.Session{}, errors.Join(err, s.store.CountWorkloadFailure(ctx, from))
+	}
+	return s.store.NewSession(ctx, i.Method(), identity, role, sessionTTL)
+}
+
+// check returns who the token is about. The role is looked at last, so only
+// those who have a good token can find out which roles there are.
+func (s *Service) check(ctx context.Context, i *issuer, issuer, role string, token redact.Value) (string, error) {
+	if i == nil {
+		return "", ErrClaims
+	}
+	claims, err := i.verify(ctx, string(token.Reveal()))
+	if err != nil {
+		return "", err
+	}
+	if !s.roles[role].Matches(issuer, claims) {
+		return "", ErrClaims
+	}
+	text := func(name string) string { v, _ := claims[name].(string); return v }
+	if i.Kubernetes != "" {
+		return text("sub"), nil
+	}
+	return text("repository") + " run " + text("run_id"), nil
+}
+
+// verify checks everything about a token but what its claims are good for, and
+// returns them.
+func (i *issuer) verify(ctx context.Context, token string) (map[string]any, error) {
+	parsed, err := jose.ParseSignedCompact(token, algorithms)
+	if err != nil || len(parsed.Signatures) != 1 || parsed.Signatures[0].Header.KeyID == "" {
+		return nil, ErrToken
+	}
+	kid := parsed.Signatures[0].Header.KeyID
+	keys, err := i.keysWith(ctx, kid)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &oidc.Config{ClientID: i.Audience, SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256}}
+	good, err := oidc.NewVerifier(keys.issuer, &oidc.StaticKeySet{PublicKeys: keys.byID[kid]}, cfg).Verify(ctx, token)
+	if _, ok := errors.AsType[*oidc.TokenExpiredError](err); ok {
+		return nil, ErrExpired
+	}
+	claims := map[string]any{}
+	if err != nil || good.Claims(&claims) != nil {
+		return nil, ErrToken // the reason can quote the token
+	}
+	return claims, nil
+}

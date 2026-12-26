@@ -51,3 +51,13 @@ DELETE FROM login_limits WHERE key IN (SELECT l.key FROM login_limits l WHERE l.
 
 -- name: DeleteOldLimits :exec
 DELETE FROM login_limits WHERE key IN (SELECT l.key FROM login_limits l WHERE l.since < now() - interval '1 day' FOR UPDATE SKIP LOCKED);
+
+-- name: ReadLimit :one
+SELECT failures, since, now()::timestamptz AS now FROM login_limits WHERE key = @key;
+
+-- name: CountFailure :exec
+-- Starts over once the window that began with the first failure has passed.
+INSERT INTO login_limits (key, failures) VALUES (@key, 1)
+ON CONFLICT (key) DO UPDATE SET
+    failures = CASE WHEN login_limits.since <= now() - make_interval(secs => @seconds::float8) THEN 1 ELSE login_limits.failures + 1 END,
+    since = CASE WHEN login_limits.since <= now() - make_interval(secs => @seconds::float8) THEN now() ELSE login_limits.since END;

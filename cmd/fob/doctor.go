@@ -1,13 +1,16 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/autobutler-org/fob/internal/client"
@@ -15,6 +18,8 @@ import (
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/store"
+	"github.com/autobutler-org/fob/internal/workload"
+	"go.yaml.in/yaml/v3"
 )
 
 func doctorCommand() command {
@@ -24,11 +29,22 @@ func doctorCommand() command {
 		summary: "Check the setup and say how to fix it.",
 		about: `Check that the server answers and that your login works. With --config, check a
 server's own setup where it runs: its config, certificate, root key, database
-and schema. It exits 1 if anything needs fixing.`,
+schema, and that it can get the keys of each issuer. It exits 1 if anything
+needs fixing.
+
+With --roles, print every role in the server config, with the ones its projects
+stand for.`,
 		env: clientEnv,
 		setup: func(fs *flag.FlagSet) runner {
 			path := fs.String("config", "", "check the server config `file` and what it names")
+			roles := fs.Bool("roles", false, "print the roles of the config, by default "+defaultConfig)
 			return func(ctx context.Context, _ []string, s streams) int {
+				if *roles {
+					if err := printRoles(s, cmp.Or(*path, defaultConfig)); err != nil {
+						return fail(s, name, err)
+					}
+					return 0
+				}
 				code := 0
 				report := func(what string, err error) bool {
 					if err != nil {
@@ -48,6 +64,16 @@ and schema. It exits 1 if anything needs fixing.`,
 			}
 		},
 	}
+}
+
+func printRoles(s streams, path string) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	enc := yaml.NewEncoder(s.out)
+	enc.SetIndent(2)
+	return errors.Join(enc.Encode(map[string]any{"roles": cfg.Roles}), enc.Close())
 }
 
 func checkClient(ctx context.Context, report func(string, error) bool) {
@@ -82,6 +108,9 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 		return
 	}
 	report("TLS certificate", checkCertificate(cfg.TLS))
+	for _, name := range slices.Sorted(maps.Keys(cfg.Issuers)) {
+		report("keys of the issuer "+name, workload.Check(ctx, cfg.Issuers[name]))
+	}
 	roots, err := cfg.LoadRootKeys()
 	keysOK := report("root key file", err)
 	pool, err := db.OpenFile(ctx, cfg.Database.URLFile, 1, nil)

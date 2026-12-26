@@ -14,13 +14,16 @@ cmd/fob/            the binary: the command table (commands.go) that dispatch an
 internal/           business logic, one package per concern; no package needs HTTP or CLI context
 internal/redact/    the type that carries secret values, tokens and keys, and never prints them
 internal/envelope/  AES-256-GCM sealing bound to a place, and root key files; no SQL
-internal/config/    the server's config file: strict YAML, no secrets in it
+internal/config/    the server's config file: strict YAML, no secrets in it; expands projects to roles and refuses unsafe
+                    ones
 internal/shape/     what a project declares: checking and merging shapes, and whether a value may be written; no YAML, no SQL
 internal/manifest/  the strict fob.yaml parser, with file and line in every error; schema/fob.schema.json is kept in step by a test
 internal/policy/    what a role may do; no SQL, no HTTP
 internal/hybridtls/ the one TLS configuration, for both ends; tlstest/ writes certificates for tests
 internal/password/  Argon2id, how many run at once, and which passwords are acceptable
 internal/account/   logging in and changing a password: counts the attempt, checks, then asks the store to act
+internal/workload/  logging in GitHub Actions jobs and Kubernetes pods: issuers, their keys, and a token's claims;
+                    workloadtest/ is an issuer for tests
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
 internal/client/    the CLI's side of the API; no telemetry
