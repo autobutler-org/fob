@@ -129,7 +129,7 @@ func parseURL(databaseURL, from string) (*pgxpool.Config, error) {
 			return // a Unix socket
 		}
 		withTLS, without = withTLS || c != nil, without || c == nil
-		verified = verified && (loopback(host) || c != nil && !c.InsecureSkipVerify && c.ServerName != "")
+		verified = verified && (Loopback(host) || c != nil && !c.InsecureSkipVerify && c.ServerName != "")
 	}
 	check(cfg.ConnConfig.Host, cfg.ConnConfig.TLSConfig)
 	for _, f := range cfg.ConnConfig.Fallbacks {
@@ -144,7 +144,8 @@ func parseURL(databaseURL, from string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
-func loopback(host string) bool {
+// Loopback reports whether host is this machine.
+func Loopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

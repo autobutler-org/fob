@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/backup"
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
@@ -121,10 +122,23 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 	if !report("schema", db.CheckSchema(ctx, pool)) || !keysOK {
 		return
 	}
-	_, err = store.Open(ctx, pool, roots...)
-	report("root key opens the store", err)
+	st, err := store.Open(ctx, pool, roots...)
+	if report("root key opens the store", err) {
+		checkBackups(ctx, cfg, st, report, note)
+	}
 	if can, err := db.CanChangeAudit(ctx, pool); err == nil && can {
 		note("the server's database role could change the audit log: give it a role of its own with 'fob migrate --server-role'")
+	}
+}
+
+func checkBackups(ctx context.Context, cfg config.Config, st *store.Store, report func(string, error) bool, note func(string)) {
+	if bucket, ok := cfg.Backup.Destination(); ok {
+		report("credentials of the backup bucket", backup.CheckCredentials(ctx, st, bucket))
+	} else {
+		note("the servers make no backups: set backup.bucket in the server config, see docs/recovery.md")
+	}
+	if paused, err := st.RotationPaused(ctx); err == nil && paused {
+		note("rotation is paused since a restore: run 'fob rotate --resume' once no server runs on the original store")
 	}
 }
 

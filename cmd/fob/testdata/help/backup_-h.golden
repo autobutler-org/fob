@@ -1,0 +1,20 @@
+$ fob backup -h
+exit 0
+--- stdout
+usage: fob backup [flags]
+
+Make a backup and upload it to the bucket in the server config, as the servers do
+every hour. It has the database and the root key, encrypted to the recovery keys
+in the config, so only someone with one of those can open it. It uses the
+database and the root key directly.
+
+With --output, write it to a new file and upload nothing.
+
+docs/recovery.md says how to set up backups and how to restore one.
+
+Flags:
+  --config FILE
+      the server config file (default /etc/fob/config.yaml)
+  --output FILE
+      write the backup to this new file in place of the bucket
+--- stderr

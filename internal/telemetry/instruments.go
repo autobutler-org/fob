@@ -148,6 +148,26 @@ func (t *Telemetry) WatchAudit(age func(context.Context) (time.Duration, error))
 	return nil
 }
 
+// WatchBackup reports, at each collection, when the last backup that was
+// uploaded was taken. Before the first one, and while last fails, nothing is
+// reported.
+func (t *Telemetry) WatchBackup(last func(context.Context) (time.Time, error)) error {
+	_, err := t.instruments.meter.Int64ObservableGauge("fob.backup.last_success", metric.WithUnit("s"),
+		metric.WithDescription("Unix time of the last uploaded backup."),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+			defer cancel()
+			if at, err := last(ctx); err == nil && !at.IsZero() {
+				o.Observe(at.Unix())
+			}
+			return nil
+		}))
+	if err != nil {
+		return fmt.Errorf("create the backup gauge: %w", err)
+	}
+	return nil
+}
+
 // queryTimeout is how long one collection may spend on each query of its own.
 const queryTimeout = 2 * time.Second
 

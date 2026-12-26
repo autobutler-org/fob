@@ -32,7 +32,8 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.auth.denials` | counter | {denial} | `fob.auth.method`, `fob.denial.reason` | Requests refused for want of a login or a grant |
 | `fob.password.hash.wait.duration` | histogram | s | `fob.outcome` | Time spent waiting for one of the four passwords hashed at a time |
 | `fob.secret.states` | gauge | {secret} | `fob.environment`, `fob.secret.state` | Declared secrets that are not retired, read from Postgres. Every server reports the same numbers, so take the maximum over servers and not the sum. Absent while Postgres is down |
-| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included |
+| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, or to upload a backup |
+| `fob.backup.last_success` | gauge | s | none | When the last backup that was uploaded was taken, as a Unix time. Every server reports the same, so take the maximum. Absent before the first one |
 | `fob.audit.write.failures` | counter | {failure} | none | Entries that could not be written to the audit log. The request got an error and did nothing |
 | `fob.audit.unsealed.age` | gauge | s | none | Age of the oldest audit entry that is in no seal, 0 if there is none. Every server reports the same, so take the maximum |
 | `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
@@ -56,7 +57,7 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape`, `environment` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
-| `fob.provider` | `github`, `kubernetes` |
+| `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups) |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `previews` for all preview environments together; `other` for the rest together |
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `expiring` (within 30 days, or expired), `stale` (its rotation is overdue), `n/a` (marked `not_applicable`) |
@@ -67,7 +68,11 @@ A test fails when the server exports a metric or an attribute that is not in thi
 Only `fault` counts against availability, so bad requests cannot use up an error budget. A dead server reports nothing:
 probe `/v1/fob/health` from outside as well.
 
-Work in the background has no metric yet. It logs `background work failed` with an `error_type`, and warns when a
+Alert when `fob.backup.last_success` is more than two hours old, or absent on a server that should make
+[backups](recovery.md). Each failure logs `the backup failed and will be tried again` with an `error_type`: `storage`,
+`storage_credentials` (the secret is missing or lacks a field), `schema_newer` (upgrade this server), or one of those above.
+
+Other work in the background has no metric yet. It logs `background work failed` with an `error_type`, and warns when a
 protected value is the same as in another environment, without saying which.
 
 A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying

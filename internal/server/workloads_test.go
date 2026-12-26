@@ -34,6 +34,7 @@ func (s *site) withWorkloads(t *testing.T) *workloads {
 tls: {cert: /x, key: /x}
 database: {url_file: /x}
 root_keys: [/x]
+development: true
 issuers:
   github: {url: %q, audience: %q, repository_owner_id: "7890"}
   cluster: {kubernetes: external, url: %q, audience: %q, keys_file: %q}

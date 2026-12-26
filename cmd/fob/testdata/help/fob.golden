@@ -44,7 +44,11 @@ Commands:
   admin bootstrap       Create or recover an administrator, from where the server runs.
   admin token           Issue a session without logging in, from where the server runs.
   audit                 Show or check the audit log, from where the server runs.
+  backup                Back up the whole store now, from where the server runs.
+  restore               Restore a backup into an empty database.
+  rotate                End the pause of rotation after a restore.
   keys init             Create the store, and its root key if there is none yet.
+  keys recovery         Create a recovery key, which can restore a backup.
   keys reroot           Put the store under a new root key.
   keys rotate           Replace the key-encryption key and rewrap everything under it.
   keys new-session-key  End every session and replace the key that authenticates them.

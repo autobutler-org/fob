@@ -24,6 +24,13 @@ A setup code and a session are not stored, only an HMAC of each under the sessio
 with the session key and the secret half of its token, which is never stored. Someone who can only write to the database
 cannot create a session, change its role or extend it.
 
+```text
+recovery keys  two or more age keys with ML-KEM-768 and X25519; their private halves are kept offline
+ └─ each backup: the rows and the root key together
+```
+
+[recovery.md](recovery.md) is about those. No server ever has their private halves.
+
 ## Set up
 
 ```sh
@@ -36,7 +43,8 @@ The URL must have `sslmode=verify-full`. A database on the same machine can have
 
 `fob keys init` is safe to repeat. Run it again after an upgrade that says the store has no session key or no audit key.
 
-**Back up the root key file away from the database.** Without it nothing can be read, and Fob cannot recover it.
+**Back up the root key file away from the database.** Without it nothing can be read, and only a
+[Fob backup](recovery.md) and a recovery key can bring it back.
 
 The file must be readable only by its owner. Kubernetes mounts a secret group-readable for a pod with an `fsGroup`;
 `--root-key-group-readable`, or `root_key_group_readable: true` in the server config, accepts that. A file everyone can
@@ -52,7 +60,8 @@ the password hashes in one transaction. Servers keep reading, and writes wait un
 1. `fob keys reroot --root-key-file root.key --new-root-key-file new.key` writes `new.key` and changes nothing else.
 2. Give every server both files and restart them one at a time.
 3. Run the same command with `--servers-have-both`.
-4. Remove the old key from every server. Keep it for as long as you keep database backups made under it.
+4. Remove the old key from every server. Keep it for as long as you keep database backups made under it. Fob's
+   own [backups](recovery.md) have their root key inside.
 
 A server that does not hold the new key cannot read anything after step 3. It recovers once it is given the key.
 

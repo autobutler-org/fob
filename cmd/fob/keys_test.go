@@ -33,6 +33,10 @@ func TestDatabaseCommandsNeedAURL(t *testing.T) {
 	expect(t, 1, db.DatabaseURLEnv, "keys", "init", "--root-key-file", "x")
 	expect(t, 2, "missing --root-key-file", "keys", "init")
 	expect(t, 2, "missing --root-key-file", "keys", "rotate")
+	expect(t, 1, db.DatabaseURLEnv, "restore", "--identity", "x", "--root-key-file", "x", "x")
+	expect(t, 2, "missing --identity", "restore", "x")
+	expect(t, 2, "missing --root-key-file", "restore", "--identity", "x", "x")
+	expect(t, 2, "missing --resume", "rotate")
 	expect(t, 2, "missing --root-key-file", "keys", "new-session-key")
 	expect(t, 2, "missing --new-root-key-file", "keys", "reroot", "--root-key-file", "x")
 }
@@ -43,7 +47,7 @@ func TestKeysLifecycle(t *testing.T) {
 	root, next, stray := filepath.Join(dir, "root.key"), filepath.Join(dir, "next.key"), filepath.Join(dir, "stray.key")
 
 	expect(t, 1, "fob migrate", "keys", "init", "--root-key-file", root)
-	expect(t, 0, "at version 6", "migrate")
+	expect(t, 0, "at version 7", "migrate")
 	expect(t, 0, "Applied 0 migrations", "migrate")
 	expect(t, 1, "fob keys init", "keys", "rotate", "--root-key-file", root)
 	expect(t, 0, "Created the store", "keys", "init", "--root-key-file", root)

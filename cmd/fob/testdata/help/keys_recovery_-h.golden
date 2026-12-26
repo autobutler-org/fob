@@ -1,0 +1,13 @@
+$ fob keys recovery -h
+exit 0
+--- stdout
+usage: fob keys recovery
+
+Create an age key pair with ML-KEM-768 and X25519, and print it once. Fob keeps no
+copy. The public half goes into recovery_recipients in the server config. The
+private half opens every backup made after that, so keep it offline, and away
+from the backups.
+
+Make at least two, each printed on its own, and keep them in different places:
+any one of them can restore. It needs no server, database or network.
+--- stderr

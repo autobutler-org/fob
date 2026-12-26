@@ -53,6 +53,7 @@ type Server struct {
 	accounts  *account.Service
 	workloads *workload.Service
 	telemetry *telemetry.Telemetry
+	backups   backups
 	stopping  atomic.Bool
 	health    health
 	// failures has room for the entries of failed requests that may be written at
@@ -105,13 +106,22 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if err != nil {
 		return err
 	}
+	recipients, err := cfg.Recipients()
+	if err != nil {
+		return err
+	}
+	bucket, enabled := cfg.Backup.Destination()
+	if !enabled && !cfg.Development {
+		log.Warn("this server makes no backups: set backup.bucket in the config")
+	}
 	s := &Server{
-		store: st, pool: pool, roles: cfg.Roles, telemetry: tel,
+		backups: backups{enabled, bucket, recipients},
+		store:   st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
 		failures: make(chan struct{}, max(1, cfg.Database.Pool/4)),
 	}
 
-	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge)); err != nil {
+	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup)); err != nil {
 		return err
 	}
 	stopSealing, err := s.sealAudit(ctx, cfg, roots)
