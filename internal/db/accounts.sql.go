@@ -22,6 +22,24 @@ func (q *Queries) AddAccount(ctx context.Context, username string) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const countFailure = `-- name: CountFailure :exec
+INSERT INTO login_limits (key, failures) VALUES ($1, 1)
+ON CONFLICT (key) DO UPDATE SET
+    failures = CASE WHEN login_limits.since <= now() - make_interval(secs => $2::float8) THEN 1 ELSE login_limits.failures + 1 END,
+    since = CASE WHEN login_limits.since <= now() - make_interval(secs => $2::float8) THEN now() ELSE login_limits.since END
+`
+
+type CountFailureParams struct {
+	Key     []byte
+	Seconds float64
+}
+
+// Starts over once the window that began with the first failure has passed.
+func (q *Queries) CountFailure(ctx context.Context, arg CountFailureParams) error {
+	_, err := q.db.Exec(ctx, countFailure, arg.Key, arg.Seconds)
+	return err
+}
+
 const deleteLimit = `-- name: DeleteLimit :exec
 DELETE FROM login_limits WHERE key = $1
 `
@@ -214,6 +232,23 @@ func (q *Queries) ReadAccount(ctx context.Context, username string) (ReadAccount
 		&i.Account.SetupExpiresAt,
 		&i.Account.CreatedAt,
 	)
+	return i, err
+}
+
+const readLimit = `-- name: ReadLimit :one
+SELECT failures, since, now()::timestamptz AS now FROM login_limits WHERE key = $1
+`
+
+type ReadLimitRow struct {
+	Failures int32
+	Since    time.Time
+	Now      time.Time
+}
+
+func (q *Queries) ReadLimit(ctx context.Context, key []byte) (ReadLimitRow, error) {
+	row := q.db.QueryRow(ctx, readLimit, key)
+	var i ReadLimitRow
+	err := row.Scan(&i.Failures, &i.Since, &i.Now)
 	return i, err
 }
 

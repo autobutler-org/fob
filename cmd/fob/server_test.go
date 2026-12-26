@@ -43,7 +43,8 @@ type installation struct {
 	env     []string // what a client needs, but for a token
 }
 
-func install(t *testing.T) *installation {
+// install starts a server. more is added to its config.
+func install(t *testing.T, more ...string) *installation {
 	t.Helper()
 	dir, databaseURL := t.TempDir(), dbtest.URL(t)
 	t.Setenv(db.DatabaseURLEnv, databaseURL)
@@ -67,7 +68,7 @@ roles:
       - {project: demo, env: [prod], can: check}
   operators:
     allow: [{project: "*", env: [dev, prod], can: write}]
-`} {
+` + strings.Join(more, "")} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}

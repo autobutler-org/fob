@@ -74,7 +74,7 @@ func (s *Service) Setup(ctx context.Context, username string, code, pw redact.Va
 		return token, session, err
 	}
 	defer leave()
-	attempt, err := s.store.BeginAttempt(ctx, username, network(remote))
+	attempt, err := s.store.BeginAttempt(ctx, username, Network(remote))
 	if err != nil {
 		return token, session, err
 	}
@@ -115,7 +115,7 @@ func (s *Service) ChangePassword(ctx context.Context, session store.Session, cur
 }
 
 func (s *Service) check(ctx context.Context, username string, pw redact.Value, remote string) (c store.Credential, rehashed redact.Value, err error) {
-	attempt, err := s.store.BeginAttempt(ctx, username, network(remote))
+	attempt, err := s.store.BeginAttempt(ctx, username, Network(remote))
 	if err != nil {
 		return c, rehashed, err
 	}
@@ -141,9 +141,9 @@ func (s *Service) notChecked(ctx context.Context, attempt store.Attempt, err err
 	return err
 }
 
-// network is what a client counts as: its IPv4 address, or its IPv6 /64,
+// Network is what a client counts as: its IPv4 address, or its IPv6 /64,
 // which is what one customer gets.
-func network(remote string) string {
+func Network(remote string) string {
 	ap, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return "unknown"

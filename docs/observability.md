@@ -28,6 +28,7 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.operations` | counter | {operation} | `fob.operation`, `fob.auth.method`, `fob.outcome`, `error.type` | Operations by how they ended |
 | `fob.auth.denials` | counter | {denial} | `fob.auth.method`, `fob.denial.reason` | Requests refused for want of a login or a grant |
 | `fob.password.hash.wait.duration` | histogram | s | `fob.outcome` | Time spent waiting for one of the four passwords hashed at a time |
+| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included |
 | `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
 | `db.client.operation.duration` | histogram | s | `db.system.name`, `db.operation.name`, `error.type` | Time of one query, by its fixed name |
 | `db.client.connection.count` | up-down counter | {connection} | `db.client.connection.pool.name`, `db.client.connection.state` | Database connections |
@@ -48,9 +49,10 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | --- | --- |
 | `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
-| `fob.auth.method` | `none`, `admin`, `password` |
-| `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed` |
-| `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
+| `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes` |
+| `fob.provider` | `github`, `kubernetes` |
+| `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job or a pod, `bad_jwt` (malformed, signature, algorithm, issuer or audience), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
+| `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
 
 ## Alerts
 

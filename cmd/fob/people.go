@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,8 @@ import (
 
 // savedLogin is the login file. The token goes to Server and nowhere else.
 type savedLogin struct {
-	Server   string    `json:"server"`
+	Server string `json:"server"`
+	// Username is a role, for a workload.
 	Username string    `json:"username"`
 	Token    string    `json:"token"`
 	Expires  time.Time `json:"expires"`
@@ -168,18 +170,44 @@ func (a asker) newPassword(username string) (redact.Value, error) {
 func loginCommand() command {
 	const name = "login"
 	return command{
-		name: name, args: "[<username>]", summary: "Log in with a username and password.",
+		name: name, args: "[<username>]", summary: "Log in with a password, or as a job or pod.",
 		secretInput: true,
 		about: `Log in to the server in FOB_SERVER, or the one of the last login, and keep the
 session for the commands that follow. It lasts 8 hours.
 
 With --setup, use the one-time code an operator gave you to choose your
 password. Without a terminal, each answer is read from a line of standard
-input. A password is never an argument.`,
-		env: clientEnv,
+input. A password is never an argument.
+
+With --role, log in as a workload, for 15 minutes. A GitHub Actions job needs
+the permission id-token: write and nothing more. A Kubernetes pod passes
+--issuer, and --token-file with the path of its projected token.`,
+		env: clientEnv + `
+  ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN
+      Set by GitHub Actions in a job that may ask for a token.`,
 		setup: func(fs *flag.FlagSet) runner {
 			setup := fs.Bool("setup", false, "choose a password with a setup code")
+			role := fs.String("role", "", "log in as a workload with this `role` of the server config")
+			issuer := fs.String("issuer", "github", "with --role, the `name` in the server config of who signs the token")
+			tokenFile := fs.String("token-file", "", "with --role, read the token from this `file` and do not ask GitHub")
+			audience := fs.String("audience", "", "with --role, the `audience` to ask GitHub for, if it is not the server's address")
 			return func(ctx context.Context, args []string, s streams) int {
+				workload := false
+				fs.Visit(func(f *flag.Flag) { workload = workload || f.Name != "setup" })
+				if workload {
+					switch {
+					case *role == "":
+						return usageError(s, name, "missing --role")
+					case *setup || len(args) > 0:
+						return usageError(s, name, "--role is for workloads: use it without a username or --setup")
+					case *tokenFile != "" && *audience != "":
+						return usageError(s, name, "use either --token-file or --audience: a token in a file has its audience already")
+					}
+					if err := logInWorkload(ctx, s, *issuer, *role, *tokenFile, *audience); err != nil {
+						return fail(s, name, err)
+					}
+					return 0
+				}
 				if err := logIn(ctx, s, strings.Join(args, ""), *setup); err != nil {
 					return fail(s, name, err)
 				}
@@ -189,20 +217,71 @@ input. A password is never an argument.`,
 	}
 }
 
-func logIn(ctx context.Context, s streams, username string, setup bool) error {
+// loginClient returns a client with no session for the server in FOB_SERVER,
+// or the one of the last login, and that server's address.
+func loginClient() (*client.Client, string, error) {
 	server := os.Getenv("FOB_SERVER")
 	if server == "" {
 		last, err := readLogin("")
 		if err != nil {
-			return errors.New("no server: set FOB_SERVER to its address, such as https://fob.example.com")
+			return nil, "", errors.New("no server: set FOB_SERVER to its address, such as https://fob.example.com")
 		}
 		server = last.Server
 	}
 	origin, err := client.Origin(server)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	c, err := client.New(origin, os.Getenv("FOB_CA_FILE"), redact.Value{})
+	return c, origin, err
+}
+
+// keep saves a login for the commands that follow, and says so.
+func keep(s streams, origin, who string, login client.Login) error {
+	if err := (savedLogin{origin, who, string(login.Token.Reveal()), login.Expires}).save(); err != nil {
+		return fmt.Errorf("keep the login (check the permissions of your config directory, or set XDG_CONFIG_HOME to one that can be written): %w", err)
+	}
+	fmt.Fprintf(s.out, "Logged in to %s as %s until %s.\n", origin, who, login.Expires.Local().Format("15:04"))
+	return nil
+}
+
+// maxToken is more than any platform's token has.
+const maxToken = 64 << 10
+
+func logInWorkload(ctx context.Context, s streams, issuer, role, tokenFile, audience string) error {
+	c, origin, err := loginClient()
+	if err != nil {
+		return err
+	}
+	var token redact.Value
+	if tokenFile != "" {
+		f, err := os.Open(tokenFile)
+		if err != nil {
+			return fmt.Errorf("read the token (check that the pod mounts a projected service account token there): %w", err)
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, maxToken))
+		if err != nil {
+			return fmt.Errorf("read the token (check --token-file): %w", err)
+		}
+		token = redact.New(bytes.TrimSpace(raw))
+	} else {
+		if audience == "" {
+			audience = origin
+		}
+		if token, err = client.GitHubToken(ctx, os.Getenv("FOB_CA_FILE"), audience); err != nil {
+			return err
+		}
+	}
+	login, err := c.LogInWorkload(ctx, issuer, role, token)
+	if err != nil {
+		return err
+	}
+	return keep(s, origin, role, login)
+}
+
+func logIn(ctx context.Context, s streams, username string, setup bool) error {
+	c, origin, err := loginClient()
 	if err != nil {
 		return err
 	}
@@ -235,10 +314,9 @@ func logIn(ctx context.Context, s streams, username string, setup bool) error {
 			return err
 		}
 	}
-	if err := (savedLogin{origin, username, string(login.Token.Reveal()), login.Expires}).save(); err != nil {
-		return fmt.Errorf("keep the login (check the permissions of your config directory): %w", err)
+	if err := keep(s, origin, username, login); err != nil {
+		return err
 	}
-	fmt.Fprintf(s.out, "Logged in to %s as %s until %s.\n", origin, username, login.Expires.Local().Format("15:04"))
 	if len(login.Roles) == 0 {
 		fmt.Fprintln(s.out, "You have no role yet, so you can see nothing: ask an operator to add you to one in the server config.")
 	}

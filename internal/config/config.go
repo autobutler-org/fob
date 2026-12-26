@@ -38,8 +38,11 @@ type Config struct {
 	RootKeys []string `yaml:"root_keys"`
 	// RootKeyGroupReadable accepts how Kubernetes mounts a secret for a pod
 	// with an fsGroup.
-	RootKeyGroupReadable bool                   `yaml:"root_key_group_readable"`
-	Roles                map[string]policy.Role `yaml:"roles"`
+	RootKeyGroupReadable bool              `yaml:"root_key_group_readable"`
+	Issuers              map[string]Issuer `yaml:"issuers"`
+	// Projects are shorthand. Parse adds the roles they stand for to Roles.
+	Projects map[string]Project     `yaml:"projects"`
+	Roles    map[string]policy.Role `yaml:"roles"`
 }
 
 // TLS names the server's certificate and key files. They are read again when
@@ -91,7 +94,20 @@ func Parse(raw []byte) (Config, error) {
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("the file holds more than one YAML document; keep one")
 	}
-	return cfg, cfg.validate()
+	err := errors.Join(cfg.checkRoleNames(), cfg.expand())
+	return cfg, errors.Join(err, cfg.validate())
+}
+
+// checkRoleNames comes before the roles of projects are added. Theirs have
+// slashes, so that they are never the name of another.
+func (c Config) checkRoleNames() error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
+		if !store.ValidName(name) {
+			errs = append(errs, fmt.Errorf("roles: %q is not a role name: use lowercase letters, digits, dots, dashes or underscores", name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (c Config) validate() error {
@@ -116,13 +132,12 @@ func (c Config) validate() error {
 	for i, path := range c.RootKeys {
 		errs = append(errs, checkFile(fmt.Sprintf("root_keys[%d]", i), path))
 	}
+	for _, name := range slices.Sorted(maps.Keys(c.Issuers)) {
+		errs = append(errs, prefix("issuers: "+name, errors.Join(checkIssuerName(name), c.Issuers[name].validate())))
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
-		if !store.ValidName(name) {
-			errs = append(errs, fmt.Errorf("roles: %q is not a role name: use lowercase letters, digits, dots, dashes or underscores", name))
-		}
-		if err := c.Roles[name].Validate(); err != nil {
-			errs = append(errs, fmt.Errorf("roles: %s: %w", name, err))
-		}
+		role := c.Roles[name]
+		errs = append(errs, prefix("roles: "+name, errors.Join(role.Validate(), c.checkWorkloadRole(role))))
 	}
 	return errors.Join(errs...)
 }

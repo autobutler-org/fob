@@ -35,3 +35,31 @@ func TestCan(t *testing.T) {
 		t.Error("a role with no rules allows something")
 	}
 }
+
+func TestMatches(t *testing.T) {
+	role := policy.Role{Issuer: "github", Claims: map[string]policy.Values{"ref": {"refs/heads/main", "refs/heads/next"}, "repository_id": {"1"}}}
+	tests := []struct {
+		name   string
+		claims map[string]any
+		want   bool
+	}{
+		{"every claim", map[string]any{"ref": "refs/heads/next", "repository_id": "1", "more": "x"}, true},
+		{"another value", map[string]any{"ref": "refs/heads/other", "repository_id": "1"}, false},
+		{"a longer value", map[string]any{"ref": "refs/heads/main2", "repository_id": "1"}, false},
+		{"another case", map[string]any{"ref": "refs/heads/Main", "repository_id": "1"}, false},
+		{"a missing claim", map[string]any{"ref": "refs/heads/main"}, false},
+		{"a number", map[string]any{"ref": "refs/heads/main", "repository_id": 1.0}, false},
+		{"a list", map[string]any{"ref": []any{"refs/heads/main"}, "repository_id": "1"}, false},
+	}
+	for _, tt := range tests {
+		if got := role.Matches("github", tt.claims); got != tt.want {
+			t.Errorf("%s: Matches = %v", tt.name, got)
+		}
+	}
+	if role.Matches("other", tests[0].claims) {
+		t.Error("a role matched another issuer's claims")
+	}
+	if (policy.Role{}).Matches("", nil) || (policy.Role{Issuer: "github"}).Matches("github", nil) {
+		t.Error("a role with no claims matched")
+	}
+}

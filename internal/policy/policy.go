@@ -1,7 +1,7 @@
 // Package policy decides what a role may do. Roles come from the server's
 // config file and nowhere else, and anything a role does not allow is denied.
-// There are no deny rules, so order never matters. It does not know who holds
-// a role.
+// There are no deny rules, so order never matters. It does not check that a
+// token or a password is genuine.
 package policy
 
 import (
@@ -36,6 +36,14 @@ func (v *Verb) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// MarshalText implements encoding.TextMarshaler, for printing roles.
+func (v Verb) MarshalText() ([]byte, error) {
+	if v < Check || v > Write {
+		return nil, fmt.Errorf("%d is not a verb", int(v))
+	}
+	return []byte([]string{"check", "read", "write"}[v-1]), nil
+}
+
 // AnyProject is the only wildcard, and only a rule's project may be it.
 const AnyProject = "*"
 
@@ -44,21 +52,61 @@ type Rule struct {
 	Project string `yaml:"project"`
 	// Env lists environments by name, so a new one is closed until it is
 	// added here.
-	Env []string `yaml:"env"`
+	Env []string `yaml:"env,flow"`
 	// Secrets limits the rule to these secrets. Empty means all of them.
-	Secrets []string `yaml:"secrets"`
+	Secrets []string `yaml:"secrets,flow,omitempty"`
 	Can     Verb     `yaml:"can"`
 }
 
-// Role is a named set of rules.
+// Values are the values a claim may have. The config file gives one, or a list.
+type Values []string
+
+// UnmarshalYAML reads one value or a list of them.
+func (v *Values) UnmarshalYAML(unmarshal func(any) error) error {
+	var one string
+	if unmarshal(&one) == nil {
+		*v = Values{one}
+		return nil
+	}
+	return unmarshal((*[]string)(v))
+}
+
+// Role is a named set of rules, for people or for the workloads of one issuer.
 type Role struct {
-	Allow []Rule `yaml:"allow"`
 	// People lists the usernames that hold the role.
-	People []string `yaml:"people"`
+	People []string `yaml:"people,flow,omitempty"`
+	// Issuer names the issuer whose tokens can take the role, if they have
+	// every one of Claims.
+	Issuer string `yaml:"issuer,omitempty"`
+	// Claims match exactly. There are no patterns.
+	Claims map[string]Values `yaml:"claims,omitempty"`
+	// AllowUntrustedEvents lets a GitHub role that reads or writes be taken by
+	// jobs that people outside the repository can start or influence.
+	AllowUntrustedEvents bool   `yaml:"allow_untrusted_events,omitempty"`
+	Allow                []Rule `yaml:"allow"`
 	// Accounts allows managing accounts and sessions. Resetting a password
 	// lets the holder log in as that person, so it is worth every role any
 	// person holds.
-	Accounts bool `yaml:"accounts"`
+	Accounts bool `yaml:"accounts,omitempty"`
+}
+
+// Matches reports whether a token of issuer with these claims can take the
+// role.
+func (r Role) Matches(issuer string, claims map[string]any) bool {
+	if r.Issuer == "" || r.Issuer != issuer || len(r.Claims) == 0 {
+		return false
+	}
+	for name, values := range r.Claims {
+		if value, ok := claims[name].(string); !ok || !slices.Contains(values, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// Reads reports whether the role allows reading any value.
+func (r Role) Reads() bool {
+	return slices.ContainsFunc(r.Allow, func(rule Rule) bool { return rule.Can >= Read })
 }
 
 // OfPerson returns everything username may do under roles, as one role, and
@@ -92,6 +140,23 @@ func (r Role) Validate() error {
 	for _, username := range r.People {
 		if !store.ValidName(username) {
 			errs = append(errs, fmt.Errorf("people: %q is not a username", username))
+		}
+	}
+	switch {
+	case r.Issuer == "" && len(r.Claims) > 0:
+		errs = append(errs, errors.New("claims need an issuer: name one listed under issuers"))
+	case r.Issuer != "" && len(r.Claims) == 0:
+		errs = append(errs, errors.New("claims are required: list what a token must say to take the role"))
+	}
+	if r.Issuer != "" && len(r.People) > 0 {
+		errs = append(errs, errors.New("a role is for people or for an issuer, not both: make two roles"))
+	}
+	if r.Issuer != "" && r.Accounts {
+		errs = append(errs, errors.New("accounts is for people, not for an issuer's workloads"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Claims)) {
+		if values := r.Claims[name]; len(values) == 0 || slices.Contains(values, "") {
+			errs = append(errs, fmt.Errorf("claims: %s needs a value, or a list of them", name))
 		}
 	}
 	for i, rule := range r.Allow {

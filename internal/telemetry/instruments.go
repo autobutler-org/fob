@@ -28,6 +28,7 @@ type instruments struct {
 	operations        metric.Int64Counter
 	denials           metric.Int64Counter
 	hashWait          metric.Float64Histogram
+	providerDuration  metric.Float64Histogram
 	queryDuration     metric.Float64Histogram
 	poolWait          metric.Float64Histogram
 	poolPending       metric.Int64UpDownCounter
@@ -59,6 +60,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		operations:        counter("fob.operations", "{operation}", "Fob operations by how they ended."),
 		denials:           counter("fob.auth.denials", "{denial}", "Requests refused for want of a login or a grant."),
 		hashWait:          histogram("fob.password.hash.wait.duration", "Time spent waiting to hash a password."),
+		providerDuration:  histogram("fob.provider.request.duration", "Duration of requests to other services."),
 		queryDuration:     histogram("db.client.operation.duration", "Duration of queries to Fob's database."),
 		poolWait:          histogram("db.client.connection.wait_time", "Time spent getting a connection from the pool."),
 		poolPending:       active("db.client.connection.pending_requests", "{request}", "Requests waiting for a connection."),
@@ -78,6 +80,17 @@ func (t *Telemetry) HashWait(ctx context.Context, wait time.Duration, ok bool) {
 		outcome = OutcomeThrottled
 	}
 	t.instruments.hashWait.Record(context.WithoutCancel(ctx), wait.Seconds(), metric.WithAttributes(attribute.String("fob.outcome", outcome)))
+}
+
+// ProviderRequest records a request to another service, such as one for an
+// issuer's keys. provider is its kind, a word from a fixed list.
+func (t *Telemetry) ProviderRequest(ctx context.Context, provider string, took time.Duration, ok bool) {
+	outcome := OutcomeOK
+	if !ok {
+		outcome = OutcomeFault
+	}
+	t.instruments.providerDuration.Record(context.WithoutCancel(ctx), took.Seconds(),
+		metric.WithAttributes(attribute.String("fob.provider", provider), attribute.String("fob.outcome", outcome)))
 }
 
 var poolName = attribute.String("db.client.connection.pool.name", "fob")
