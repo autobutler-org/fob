@@ -28,6 +28,7 @@ const (
 	opSession = "session"
 	opLogin   = "login"
 	opAccount = "account"
+	opShape   = "shape"
 )
 
 // Denial reasons, as telemetry names them.
@@ -87,6 +88,8 @@ func routes() []route {
 		{"PUT" + metadata, opWrite, (*Server).writeMetadata},
 		{"DELETE" + metadata, opWrite, (*Server).destroySecret},
 		{"GET /v1/secret/metadata/{project}", opCheck, (*Server).listSecrets},
+		{"GET /v1/fob/projects/{project}/shape", opShape, (*Server).readShape},
+		{"PUT /v1/fob/projects/{project}/shape", opShape, (*Server).applyShape},
 		{"GET /v1/auth/token/lookup-self", opSession, (*Server).lookupSelf},
 		{"POST /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
 		{"PUT /v1/auth/token/revoke-self", opSession, (*Server).revokeSelf},
@@ -202,6 +205,7 @@ func (s *Server) readSecret(req *http.Request, who caller) (any, error) {
 	var v store.Version
 	if raw := req.URL.Query().Get("version"); raw == "" || raw == "0" {
 		v, err = s.store.Get(req.Context(), a)
+		err = s.explainMissing(req.Context(), a, err)
 	} else {
 		number, parseErr := strconv.ParseInt(raw, 10, 64)
 		if parseErr != nil {
@@ -226,6 +230,7 @@ func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 	}
 	var in struct {
 		Data    map[string]string `json:"data"`
+		Expires time.Time         `json:"expires_at"`
 		Options options           `json:"options"`
 	}
 	if err := decode(req, &in); err != nil {
@@ -235,7 +240,7 @@ func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 	for name, value := range in.Data {
 		fields[name] = redact.New([]byte(value))
 	}
-	number, err := s.store.Put(req.Context(), a, fields, in.Options.expect())
+	number, err := s.store.Put(req.Context(), a, fields, in.Expires, in.Options.expect())
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +270,7 @@ func (s *Server) readMetadata(req *http.Request, who caller) (any, error) {
 	}
 	history, latest, err := s.store.History(req.Context(), a)
 	if err != nil {
-		return nil, err
+		return nil, s.explainMissing(req.Context(), a, err)
 	}
 	custom, revision, err := s.store.Metadata(req.Context(), a)
 	if err != nil {

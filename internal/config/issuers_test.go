@@ -112,6 +112,11 @@ func TestProjects(t *testing.T) {
 			}
 		}
 	}
+	for name, role := range cfg.Roles {
+		if got := role.MayShape(policy.Add, "quark"); got != (name == "quark/main") || role.MayShape(policy.Full, "quark") != got || role.MayShape(policy.Add, "other") {
+			t.Errorf("%s: shape rules = %+v", name, role.Allow)
+		}
+	}
 	// The issuer's owner is added to a role that does not name one.
 	if got := cfg.Roles["release"].Claims["repository_owner_id"]; !slices.Equal(got, []string{"7890"}) {
 		t.Errorf("release: owner = %v", got)
@@ -144,6 +149,7 @@ func TestUnsafeIssuersAndRoles(t *testing.T) {
 		{"pull_request_target", "[push]", "[pull_request_target]", "roles: release: event_name pull_request_target"},
 		{"issue_comment", "[push]", "[issue_comment]", "roles: release: event_name issue_comment"},
 		{"workflow_run", "[push]", "[workflow_run]", "roles: release: event_name workflow_run"},
+		{"pull_request, changing the shape", "event_name: [push], ref: refs/heads/main}\n    allow: [{project: quark, env: [prod], can: write}]", "event_name: [pull_request], ref: refs/heads/main}\n    allow: [{project: quark, shape: full}]", "roles: release: event_name pull_request"},
 		{"no sub", `{sub: "system:serviceaccount:jobs:batch"}`, `{"kubernetes.io": x}`, "roles: batch: claims need sub"},
 		{"a pattern as sub", "jobs:batch", `jobs:*`, "roles: batch: sub"},
 		{"an empty claim", "ref: refs/heads/main", `ref: ""`, "roles: release: claims: ref"},
@@ -181,8 +187,9 @@ func TestUnsafeIssuersAndRoles(t *testing.T) {
 	}
 
 	for name, changed := range map[string]string{
-		"allowed explicitly": strings.Replace(strings.Replace(workloads, "[push]", "[pull_request_target]", 1), "issuer: github\n", "issuer: github\n    allow_untrusted_events: true\n", 1),
-		"check only":         strings.Replace(strings.Replace(workloads, "[push]", "[pull_request_target]", 1), write, "can: check", 1),
+		"allowed explicitly":  strings.Replace(strings.Replace(workloads, "[push]", "[pull_request_target]", 1), "issuer: github\n", "issuer: github\n    allow_untrusted_events: true\n", 1),
+		"adding to the shape": strings.Replace(strings.Replace(workloads, "[push]", "[pull_request]", 1), "env: [prod], can: write", "shape: add", 1),
+		"check only":          strings.Replace(strings.Replace(workloads, "[push]", "[pull_request_target]", 1), write, "can: check", 1),
 	} {
 		if _, err := config.Parse([]byte(changed)); err != nil {
 			t.Errorf("%s: %v", name, err)

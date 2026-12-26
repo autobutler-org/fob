@@ -122,6 +122,46 @@ func (t *Telemetry) Watch(pool *pgxpool.Pool) error {
 	return nil
 }
 
+// secretsTimeout is how long one collection may spend counting secrets.
+const secretsTimeout = 2 * time.Second
+
+// SecretCount is how many secrets have one status in one environment. Both are
+// words from the code or the server config, never what a client sent.
+type SecretCount struct {
+	Environment, Status string
+	Secrets             int64
+}
+
+// WatchSecrets reports, at each collection, what count returns. Every server
+// reads the same rows, so these are not to be summed over servers. While count
+// fails nothing is reported.
+//
+// ponytail: each scrape reads every shape. Remember the answer for a while when
+// there are many projects or scrapers.
+func (t *Telemetry) WatchSecrets(count func(context.Context) ([]SecretCount, error)) error {
+	m := t.instruments.meter
+	states, err := m.Int64ObservableGauge("fob.secret.states", metric.WithUnit("{secret}"), metric.WithDescription("Declared secrets by environment and state."))
+	if err != nil {
+		return fmt.Errorf("create the secret gauge: %w", err)
+	}
+	_, err = m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		ctx, cancel := context.WithTimeout(ctx, secretsTimeout)
+		defer cancel()
+		counts, err := count(ctx)
+		if err != nil {
+			return nil //nolint:nilerr // its text can name secrets, and the queries' own metrics show the failure
+		}
+		for _, c := range counts {
+			o.ObserveInt64(states, c.Secrets, metric.WithAttributes(attribute.String("fob.environment", c.Environment), attribute.String("fob.secret.state", c.Status)))
+		}
+		return nil
+	}, states)
+	if err != nil {
+		return fmt.Errorf("register the secret gauge: %w", err)
+	}
+	return nil
+}
+
 // PoolTracer returns a pgx tracer that records each query and each wait for a
 // connection. A query is named after its sqlc query, never by its text or its
 // arguments.

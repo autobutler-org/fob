@@ -66,6 +66,9 @@ roles:
     allow:
       - {project: demo, env: [dev], can: write}
       - {project: demo, env: [prod], can: check}
+      - {project: demo, shape: add}
+  main:
+    allow: [{project: "*", shape: full}]
   operators:
     allow: [{project: "*", env: [dev, prod], can: write}]
 ` + strings.Join(more, "")} {
@@ -100,7 +103,28 @@ roles:
 	go func() { _, _ = io.Copy(io.Discard, stdout) }()
 	in.metrics = "http://" + line.Metrics + "/metrics"
 	in.env = []string{"FOB_SERVER=https://" + line.Address, "FOB_CA_FILE=" + cert}
+	fobIn(t, 0, repo(t, demoManifest), in.login(t, "main"), "shape", "apply")
 	return in
+}
+
+const demoManifest = `version: 1
+project: demo
+environments: {dev: {}, prod: {protected: true}}
+secrets:
+  db: {}
+  pg:
+    fields: {username: string, password: string}
+env: {DB: db, PG_USER: pg#username}
+`
+
+// repo returns a directory with content as its fob.yaml.
+func repo(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "fob.yaml"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // login returns the environment of someone with role.
@@ -117,7 +141,19 @@ func (in *installation) login(t *testing.T, role string) []string {
 // printed on both streams.
 func fob(t *testing.T, code int, env []string, stdin string, args ...string) (stdout, stderr string) {
 	t.Helper()
-	cmd := process(t, env, stdin, args...)
+	return finish(t, code, process(t, env, stdin, args...), args)
+}
+
+// fobIn is fob, run in dir.
+func fobIn(t *testing.T, code int, dir string, env []string, args ...string) (stdout, stderr string) {
+	t.Helper()
+	cmd := process(t, env, "", args...)
+	cmd.Dir = dir
+	return finish(t, code, cmd, args)
+}
+
+func finish(t *testing.T, code int, cmd *exec.Cmd, args []string) (stdout, stderr string) {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	_ = cmd.Run()

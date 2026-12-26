@@ -36,6 +36,35 @@ func (v *Verb) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// Grant is what a rule allows on a project's shape. Full includes Add.
+type Grant int
+
+// The grants.
+const (
+	// Add allows registering new secrets, and never takes anything away.
+	Add Grant = iota + 1
+	// Full allows changing and retiring secrets too. It is for main.
+	Full
+)
+
+// UnmarshalText implements encoding.TextUnmarshaler, for the config file.
+func (g *Grant) UnmarshalText(text []byte) error {
+	i := slices.Index([]string{"add", "full"}, string(text))
+	if i < 0 {
+		return fmt.Errorf("shape: %q is not add or full", text)
+	}
+	*g = Grant(i + 1)
+	return nil
+}
+
+// MarshalText implements encoding.TextMarshaler, for printing roles.
+func (g Grant) MarshalText() ([]byte, error) {
+	if g < Add || g > Full {
+		return nil, fmt.Errorf("%d is not a grant", int(g))
+	}
+	return []byte([]string{"add", "full"}[g-1]), nil
+}
+
 // MarshalText implements encoding.TextMarshaler, for printing roles.
 func (v Verb) MarshalText() ([]byte, error) {
 	if v < Check || v > Write {
@@ -47,15 +76,18 @@ func (v Verb) MarshalText() ([]byte, error) {
 // AnyProject is the only wildcard, and only a rule's project may be it.
 const AnyProject = "*"
 
-// Rule allows one verb on a project's environments.
+// Rule allows one verb on a project's environments, or a grant on its shape.
 type Rule struct {
 	Project string `yaml:"project"`
 	// Env lists environments by name, so a new one is closed until it is
 	// added here.
-	Env []string `yaml:"env,flow"`
+	Env []string `yaml:"env,flow,omitempty"`
 	// Secrets limits the rule to these secrets. Empty means all of them.
 	Secrets []string `yaml:"secrets,flow,omitempty"`
-	Can     Verb     `yaml:"can"`
+	Can     Verb     `yaml:"can,omitempty"`
+	// Shape is for a rule of its own, since a shape is the same in every
+	// environment.
+	Shape Grant `yaml:"shape,omitempty"`
 }
 
 // Values are the values a claim may have. The config file gives one, or a list.
@@ -134,6 +166,13 @@ func (r Role) Can(verb Verb, a store.Address) bool {
 	})
 }
 
+// MayShape reports whether the role allows grant on project's shape.
+func (r Role) MayShape(grant Grant, project string) bool {
+	return slices.ContainsFunc(r.Allow, func(rule Rule) bool {
+		return rule.Shape >= grant && (rule.Project == AnyProject || rule.Project == project)
+	})
+}
+
 // Validate returns every mistake in the role.
 func (r Role) Validate() error {
 	var errs []error
@@ -165,6 +204,12 @@ func (r Role) Validate() error {
 		}
 		if rule.Project != AnyProject && !store.ValidName(rule.Project) {
 			fail("project %q is not a project name or \"*\"", rule.Project)
+		}
+		if rule.Shape != 0 {
+			if rule.Can != 0 || len(rule.Env) > 0 || len(rule.Secrets) > 0 {
+				fail("shape covers a whole project: give it a rule of its own, without env, secrets or can")
+			}
+			continue
 		}
 		if rule.Can == 0 {
 			fail("can is required: check, read or write")

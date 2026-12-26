@@ -36,6 +36,8 @@ roles:
       - project: demo
         env: [prod]
         can: check
+      - project: demo
+        shape: full
   demo/pull-request:
     issuer: github
     claims:

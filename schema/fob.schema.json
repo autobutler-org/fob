@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/autobutler-org/fob/main/schema/fob.schema.json",
+  "title": "fob.yaml",
+  "description": "The secrets a repo needs, alike in every environment, and how the application receives them. It never holds a secret's value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "project", "environments"],
+  "properties": {
+    "version": { "description": "The version of this format.", "const": 1 },
+    "project": { "description": "The project the secrets belong to.", "$ref": "#/$defs/name" },
+    "server": {
+      "description": "The Fob server. It is used only if you are logged in to it.",
+      "type": "string",
+      "pattern": "^https://[^/?#@]+/?$"
+    },
+    "default_env": { "description": "The environment to use when none is named. It cannot be a protected one.", "$ref": "#/$defs/name" },
+    "environments": {
+      "description": "Every environment. All have the same secrets, with values of their own.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "protected": { "description": "It must be named explicitly, and is never written to a repo.", "type": "boolean" }
+        }
+      }
+    },
+    "secrets": {
+      "description": "The shape: every secret of the project. Register it with `fob shape apply`.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/name" },
+      "additionalProperties": { "$ref": "#/$defs/secret" }
+    },
+    "env": {
+      "description": "The variables the application receives.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/variable" },
+      "additionalProperties": {
+        "oneOf": [
+          { "$ref": "#/$defs/reference" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value"],
+            "properties": {
+              "value": {
+                "description": "A literal, which is not a secret: one text, or one for each environment.",
+                "oneOf": [
+                  { "type": "string" },
+                  { "type": "object", "propertyNames": { "$ref": "#/$defs/name" }, "additionalProperties": { "type": "string" } }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "dotenv": { "description": "The file the variables are written to on request.", "$ref": "#/$defs/path" },
+    "files": {
+      "description": "Files the application receives, by path.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/path" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [{ "required": ["secret"] }, { "required": ["template"] }],
+        "properties": {
+          "secret": { "$ref": "#/$defs/reference" },
+          "template": { "description": "A file with {{ .NAME }} for the names in env.", "$ref": "#/$defs/path" },
+          "mode": { "description": "Octal, in quotes. Only the owner may have access.", "type": "string", "pattern": "^0?[4-7]00$" },
+          "env": { "description": "A variable to set to the file's path.", "$ref": "#/$defs/variable" },
+          "format": { "description": "Write every field of the secret as one JSON object.", "const": "json" },
+          "decode": { "description": "Write the bytes that a base64 field encodes.", "const": "base64" }
+        }
+      }
+    },
+    "render": {
+      "description": "Where generated deployment files go. {env} stands for the environment.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kubernetes": { "$ref": "#/$defs/perEnvironment" },
+        "systemd": { "$ref": "#/$defs/perEnvironment" }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$" },
+    "field": { "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$" },
+    "variable": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+    "path": { "type": "string", "pattern": "^[^/\\\\]([^\\\\]*[^/\\\\])?$" },
+    "perEnvironment": { "$ref": "#/$defs/path", "pattern": "\\{env\\}" },
+    "reference": {
+      "description": "SECRET#FIELD, or PROJECT/SECRET#FIELD for another project's. It never names an environment. #FIELD can be left out for the field value.",
+      "type": "string",
+      "pattern": "^([a-z0-9][a-z0-9._-]{0,62}/)?[a-z0-9][a-z0-9._-]{0,62}(#[A-Za-z0-9_][A-Za-z0-9_.-]{0,62})?$"
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "about": { "description": "What it is for.", "type": "string" },
+        "owner": { "description": "Who to ask about it.", "type": "string" },
+        "required": { "description": "false when the application copes without it, in every environment.", "type": "boolean", "default": true },
+        "rotate": { "description": "How often to rotate it, such as 30d or 12h.", "type": "string", "pattern": "^[1-9][0-9]{0,3}[hd]$" },
+        "expiry": { "description": "Refuse a value that comes without an expiry date.", "const": "required" },
+        "generate": { "description": "Give a new environment a random value.", "const": "random" },
+        "fields": {
+          "description": "Its fields and their types. Without it there is one string, named value.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/field" },
+          "additionalProperties": { "enum": ["string", "url", "pem", "json", "base64"] }
+        },
+        "not_applicable": {
+          "description": "The environments that have no use for it, each with the reason.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/name" },
+          "additionalProperties": { "type": "string", "pattern": "\\S" }
+        }
+      }
+    }
+  }
+}

@@ -68,10 +68,14 @@ func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready
 // issuers of workload tokens, nil for the default.
 func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hasher *password.Hasher, issuers http.RoundTripper, ready func(net.Addr)) (err error) {
 	log := tel.Logger()
+	var pool *pgxpool.Pool
 	defer func() {
 		flush, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
 		defer cancel()
 		_ = tel.Shutdown(flush) // a dead collector must not turn a clean stop into a failure
+		if pool != nil {
+			pool.Close() // after the last collection, which counts secrets
+		}
 	}()
 
 	cert, err := newCertificate(cfg.TLS, log)
@@ -82,11 +86,10 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if err != nil {
 		return err
 	}
-	pool, err := db.OpenFile(ctx, cfg.Database.URLFile, cfg.Database.Pool, tel.PoolTracer())
+	pool, err = db.OpenFile(ctx, cfg.Database.URLFile, cfg.Database.Pool, tel.PoolTracer())
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
 	st, err := store.Open(ctx, pool, roots...)
 	if err != nil {
 		return err
@@ -101,6 +104,10 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	s := &Server{
 		store: st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
+	}
+
+	if err := tel.WatchSecrets(s.countSecrets); err != nil {
+		return err
 	}
 
 	var listen net.ListenConfig

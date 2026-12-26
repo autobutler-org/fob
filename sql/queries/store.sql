@@ -22,7 +22,7 @@ INSERT INTO secrets (project, secret, environment) VALUES (@project, @secret, @e
 ON CONFLICT DO NOTHING;
 
 -- name: LockSecret :one
-SELECT latest_version, metadata_revision FROM secrets
+SELECT latest_version, metadata, metadata_revision FROM secrets
 WHERE project = @project AND secret = @secret AND environment = @environment
 FOR UPDATE;
 
@@ -35,8 +35,8 @@ UPDATE secret_versions SET state = 'previous'
 WHERE project = @project AND secret = @secret AND environment = @environment AND state = 'current';
 
 -- name: InsertCurrentVersion :one
-INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields)
-VALUES (@project, @secret, @environment, @version, 'current', @kek_id, @wrapped_key, @fields)
+INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count)
+VALUES (@project, @secret, @environment, @version, 'current', @kek_id, @wrapped_key, @fields, @field_count::integer)
 RETURNING created_at;
 
 -- name: ReadVersion :one

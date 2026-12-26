@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,6 +21,7 @@ import (
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,26 +48,27 @@ var (
 	// ErrNoSessionKey is returned when the store was made by a release without
 	// sessions.
 	ErrNoSessionKey = errors.New("the store has no session key: run `fob keys init` again to add one")
+	// ErrNoExpiry is returned for a write that needs an expiry date in the
+	// future and has none.
+	ErrNoExpiry = errors.New("it needs an expiry date in the future: pass --expires")
 	// ErrInvalid is returned for an address or content Fob does not accept.
 	ErrInvalid = errors.New("invalid")
 )
+
+// ExpiresAt is the metadata key that holds a secret's expiry date.
+const ExpiresAt = "expires_at"
 
 // Address names one secret in one environment.
 type Address struct{ Project, Secret, Environment string }
 
 func (a Address) String() string { return a.Project + "/" + a.Secret + "/" + a.Environment }
 
-var (
-	namePattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
-	fieldPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$`)
-)
-
 // ValidName reports whether name can be a project, secret or environment.
-func ValidName(name string) bool { return namePattern.MatchString(name) }
+func ValidName(name string) bool { return shape.ValidName(name) }
 
 func (a Address) validate() error {
 	for _, part := range []struct{ kind, name string }{{"project", a.Project}, {"secret", a.Secret}, {"environment", a.Environment}} {
-		if !namePattern.MatchString(part.name) {
+		if !ValidName(part.name) {
 			return fmt.Errorf("%w %s name %q: use 1 to 63 lowercase letters, digits, dots, dashes or underscores, starting with a letter or digit", ErrInvalid, part.kind, part.name)
 		}
 	}
@@ -119,7 +120,11 @@ func Open(ctx context.Context, pool *pgxpool.Pool, roots ...envelope.RootKey) (*
 // With cas set to AnyVersion the write always happens. Otherwise cas is the
 // latest number the caller knows of, 0 for none, and the write fails with
 // ErrConflict if that is no longer so. Removing a secret uses up a number too.
-func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Value, cas int64) (int64, error) {
+//
+// The registered shape must declare the secret, its fields and their types.
+// expires is the new version's expiry date and goes into the metadata with it.
+// It may be zero unless the shape requires one.
+func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Value, expires time.Time, cas int64) (int64, error) {
 	if err := a.validate(); err != nil {
 		return 0, err
 	}
@@ -127,8 +132,21 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", a, err)
 	}
+	if !expires.IsZero() && !expires.After(time.Now()) {
+		return 0, fmt.Errorf("%s: %w", a, ErrNoExpiry)
+	}
 	var number int64
 	err = s.inWrite(ctx, func(q *db.Queries, k kek) error {
+		declared, err := writable(ctx, q, k, a)
+		if err != nil {
+			return err
+		}
+		if err := declared.Check(fields); err != nil {
+			return fmt.Errorf("%s: %w", a, err)
+		}
+		if declared.ExpiryRequired() && expires.IsZero() {
+			return fmt.Errorf("%s: %w", a, ErrNoExpiry)
+		}
 		if err := q.EnsureSecret(ctx, db.EnsureSecretParams(a)); err != nil {
 			return err
 		}
@@ -154,9 +172,19 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 		}
 		if _, err := q.InsertCurrentVersion(ctx, db.InsertCurrentVersionParams{
 			Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number,
-			KekID: k.id, WrappedKey: wrapped, Fields: sealed,
+			KekID: k.id, WrappedKey: wrapped, Fields: sealed, FieldCount: int32(len(fields)),
 		}); err != nil {
 			return err
+		}
+		if !expires.IsZero() {
+			metadata, err := openMetadata(k, a, row.Metadata, row.MetadataRevision)
+			if err != nil {
+				return err
+			}
+			metadata[ExpiresAt] = expires.UTC().Format(time.RFC3339)
+			if err := setMetadata(ctx, q, k, a, metadata, row.MetadataRevision+1); err != nil {
+				return err
+			}
 		}
 		return q.SetLatestVersion(ctx, db.SetLatestVersionParams{
 			LatestVersion: number, Project: a.Project, Secret: a.Secret, Environment: a.Environment,
@@ -200,7 +228,10 @@ func (s *Store) read(ctx context.Context, a Address, number int64) (Version, err
 		return Version{}, err
 	}
 	// The address asked for goes into the bindings, not the one in the row.
-	v := row.SecretVersion
+	return openVersion(k, a, row.SecretVersion)
+}
+
+func openVersion(k kek, a Address, v db.SecretVersion) (Version, error) {
 	fail := func(err error) (Version, error) {
 		return Version{}, fmt.Errorf("decrypt %s version %d: %w", a, v.Version, err)
 	}
@@ -229,12 +260,18 @@ func (s *Store) SetMetadata(ctx context.Context, a Address, metadata map[string]
 	if err := a.validate(); err != nil {
 		return 0, err
 	}
-	plaintext, err := encodeMap(metadata)
-	if err != nil {
+	if _, err := encodeMap(metadata); err != nil {
 		return 0, fmt.Errorf("%s metadata: %w", a, err)
 	}
 	var revision int64
-	err = s.inWrite(ctx, func(q *db.Queries, k kek) error {
+	err := s.inWrite(ctx, func(q *db.Queries, k kek) error {
+		declared, err := writable(ctx, q, k, a)
+		if err != nil {
+			return err
+		}
+		if declared.ExpiryRequired() && !isDate(metadata[ExpiresAt]) {
+			return fmt.Errorf("%s: %w", a, ErrNoExpiry)
+		}
 		row, err := q.LockSecret(ctx, db.LockSecretParams(a))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%s: %w", a, ErrNotFound)
@@ -246,18 +283,50 @@ func (s *Store) SetMetadata(ctx context.Context, a Address, metadata map[string]
 			return fmt.Errorf("%s metadata is at revision %d, not %d: %w", a, row.MetadataRevision, cas, ErrConflict)
 		}
 		revision = row.MetadataRevision + 1
-		sealed, err := envelope.Seal(k.key, k.bind(envelope.PurposeMetadata, a, revision), plaintext)
-		if err != nil {
-			return err
-		}
-		return q.SetMetadata(ctx, db.SetMetadataParams{
-			Metadata: sealed, MetadataRevision: revision, Project: a.Project, Secret: a.Secret, Environment: a.Environment,
-		})
+		return setMetadata(ctx, q, k, a, metadata, revision)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("write metadata: %w", err)
 	}
 	return revision, nil
+}
+
+func setMetadata(ctx context.Context, q *db.Queries, k kek, a Address, metadata map[string]string, revision int64) error {
+	plaintext, err := encodeMap(metadata)
+	if err != nil {
+		return fmt.Errorf("%s metadata: %w", a, err)
+	}
+	sealed, err := envelope.Seal(k.key, k.bind(envelope.PurposeMetadata, a, revision), plaintext)
+	if err != nil {
+		return err
+	}
+	return q.SetMetadata(ctx, db.SetMetadataParams{
+		Metadata: sealed, MetadataRevision: revision, Project: a.Project, Secret: a.Secret, Environment: a.Environment,
+	})
+}
+
+// openMetadata decrypts a secret's metadata, which is nil when it was never
+// set or was destroyed.
+func openMetadata(k kek, a Address, sealed []byte, revision int64) (map[string]string, error) {
+	if sealed == nil {
+		return map[string]string{}, nil
+	}
+	plaintext, err := envelope.Open(k.key, k.bind(envelope.PurposeMetadata, a, revision), sealed)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt %s metadata: %w", a, err)
+	}
+	metadata, err := decodeMap(plaintext)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt %s metadata: %w", a, err)
+	}
+	return metadata, nil
+}
+
+// isDate reports whether text is a date, or a time as RFC 3339 has it.
+func isDate(text string) bool {
+	_, err1 := time.Parse(time.DateOnly, text)
+	_, err2 := time.Parse(time.RFC3339, text)
+	return err1 == nil || err2 == nil
 }
 
 // Metadata returns a secret's metadata and its revision, which is 0 when none
@@ -273,20 +342,13 @@ func (s *Store) Metadata(ctx context.Context, a Address) (map[string]string, int
 	if err != nil {
 		return nil, 0, fmt.Errorf("read %s metadata: %w", a, err)
 	}
-	if row.Metadata == nil { // never set, or destroyed
-		return map[string]string{}, row.MetadataRevision, nil
-	}
 	k, err := s.openKEK(row.Store)
 	if err != nil {
 		return nil, 0, err
 	}
-	plaintext, err := envelope.Open(k.key, k.bind(envelope.PurposeMetadata, a, row.MetadataRevision), row.Metadata)
+	metadata, err := openMetadata(k, a, row.Metadata, row.MetadataRevision)
 	if err != nil {
-		return nil, 0, fmt.Errorf("decrypt %s metadata: %w", a, err)
-	}
-	metadata, err := decodeMap(plaintext)
-	if err != nil {
-		return nil, 0, fmt.Errorf("decrypt %s metadata: %w", a, err)
+		return nil, 0, err
 	}
 	return metadata, row.MetadataRevision, nil
 }
@@ -448,7 +510,7 @@ func encodeFields(fields map[string]redact.Value) ([]byte, error) {
 func encodeMap(m map[string]string) ([]byte, error) {
 	size := 0
 	for name, value := range m {
-		if !fieldPattern.MatchString(name) {
+		if !shape.ValidField(name) {
 			return nil, fmt.Errorf("%w name %q: use 1 to 63 letters, digits, dots, dashes or underscores", ErrInvalid, name)
 		}
 		if !utf8.ValidString(value) {

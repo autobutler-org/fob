@@ -64,6 +64,7 @@ func TestInit(t *testing.T) {
 func traffic(t *testing.T, servers []*store.Store) (stop func() (writes int64)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
+	declare(t, servers[0], "load", "s0-0", "s0-1", "s0-2", "s1-0", "s1-1", "s1-2")
 	var writes atomic.Int64
 	var wg sync.WaitGroup
 	for i, s := range servers {
@@ -72,7 +73,7 @@ func traffic(t *testing.T, servers []*store.Store) (stop func() (writes int64)) 
 			wg.Go(func() {
 				for n := int64(1); ctx.Err() == nil; n++ {
 					value := a.Secret + "/" + strconv.FormatInt(n, 10)
-					got, err := s.Put(context.WithoutCancel(ctx), a, one(value), n-1)
+					got, err := s.Put(context.WithoutCancel(ctx), a, one(value), time.Time{}, n-1)
 					if err != nil || got != n {
 						t.Errorf("Put %s = %d, %v", value, got, err)
 						return
@@ -143,6 +144,9 @@ func assertAllReadable(t *testing.T, pool *pgxpool.Pool, servers ...*store.Store
 		t.Fatal("no versions to check")
 	}
 	for i, s := range servers {
+		if _, err := s.Shapes(ctx); err != nil {
+			t.Errorf("server %d: %v", i, err)
+		}
 		for _, k := range keys {
 			a := store.Address{Project: k.Project, Secret: k.Secret, Environment: k.Environment}
 			if _, err := s.GetVersion(ctx, a, k.Version); err != nil {

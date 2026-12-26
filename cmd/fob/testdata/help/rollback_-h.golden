@@ -8,6 +8,8 @@ is the one before the current version, or the last one if the secret was
 deleted. Nothing changes at the service the secret is for.
 
 Flags:
+  --expires DATE
+      the date the value stops working, such as 2030-01-31
   --project PROJECT
       the project, when the address does not name one
   --to N

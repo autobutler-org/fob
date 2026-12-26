@@ -14,10 +14,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/autobutler-org/fob/internal/db/dbtest"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -45,7 +47,23 @@ func newStore(t *testing.T) (*store.Store, envelope.RootKey, string, *pgxpool.Po
 	if created, err := store.Init(t.Context(), pool, root); err != nil || !created {
 		t.Fatalf("Init = %v, %v", created, err)
 	}
-	return openStore(t, databaseURL, root), root, databaseURL, pool
+	s := openStore(t, databaseURL, root)
+	declare(t, s, "quark", "db", "other", "new", "delete", "destroy", "meta")
+	declare(t, s, "larder", "db")
+	return s, root, databaseURL, pool
+}
+
+// declare registers secrets in dev and prod that have every field the tests
+// use.
+func declare(t *testing.T, s *store.Store, project string, secrets ...string) {
+	t.Helper()
+	d := shape.Shape{Environments: map[string]shape.Environment{"dev": {}, "prod": {}}, Secrets: map[string]shape.Secret{}}
+	for _, name := range secrets {
+		d.Secrets[name] = shape.Secret{Fields: map[string]shape.Type{"value": shape.String, "username": shape.String, "password": shape.String, "a": shape.String, "marker_field_4821": shape.String}}
+	}
+	if _, err := s.ApplyShape(t.Context(), project, d, "", true); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // openStore opens a server of its own on databaseURL.
@@ -64,7 +82,7 @@ func one(value string) map[string]redact.Value {
 
 func put(t *testing.T, s *store.Store, a store.Address, value string) int64 {
 	t.Helper()
-	n, err := s.Put(t.Context(), a, one(value), store.AnyVersion)
+	n, err := s.Put(t.Context(), a, one(value), time.Time{}, store.AnyVersion)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +102,7 @@ func TestTwoServersShareOneStore(t *testing.T) {
 	a, root, databaseURL, _ := newStore(t)
 	b := openStore(t, databaseURL, root)
 	fields := map[string]redact.Value{"username": redact.New([]byte("u")), "password": redact.New([]byte("p<&>\n\u2028é"))}
-	if n, err := a.Put(t.Context(), prod, fields, 0); err != nil || n != 1 {
+	if n, err := a.Put(t.Context(), prod, fields, time.Time{}, 0); err != nil || n != 1 {
 		t.Fatalf("Put = %d, %v", n, err)
 	}
 	got, err := b.Get(t.Context(), prod)
@@ -120,7 +138,7 @@ func TestNotFoundAndInvalid(t *testing.T) {
 		t.Errorf("GetVersion 0 = %v", err)
 	}
 	for _, bad := range []store.Address{{}, {"a/b", "c", "d"}, {"a", "b#c", "d"}, {"a", "b", "PROD"}, {"a", "b\n", "d"}, {"a", strings.Repeat("b", 64), "d"}} {
-		if _, err := s.Put(ctx, bad, one("x"), store.AnyVersion); !errors.Is(err, store.ErrInvalid) {
+		if _, err := s.Put(ctx, bad, one("x"), time.Time{}, store.AnyVersion); !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("Put %q = %v, want ErrInvalid", bad, err)
 		}
 	}
@@ -131,14 +149,14 @@ func TestNotFoundAndInvalid(t *testing.T) {
 		"not UTF-8": {"a": redact.New([]byte(marker + "\xff"))},
 		"too large": {"a": redact.New([]byte(marker + strings.Repeat("x", store.MaxVersionSize)))},
 	} {
-		_, err := s.Put(ctx, prod, fields, store.AnyVersion)
+		_, err := s.Put(ctx, prod, fields, time.Time{}, store.AnyVersion)
 		if !errors.Is(err, store.ErrInvalid) {
 			t.Errorf("%s: %v, want ErrInvalid", name, err)
 		} else if strings.Contains(err.Error(), marker) {
 			t.Errorf("%s: the error quotes the value: %v", name, err)
 		}
 	}
-	if _, err := s.Put(ctx, dev, map[string]redact.Value{"a": redact.New(bytes.Repeat([]byte("x"), store.MaxVersionSize-1))}, 0); err != nil {
+	if _, err := s.Put(ctx, dev, map[string]redact.Value{"a": redact.New(bytes.Repeat([]byte("x"), store.MaxVersionSize-1))}, time.Time{}, 0); err != nil {
 		t.Errorf("a version of exactly the largest size: %v", err)
 	}
 }
@@ -289,11 +307,15 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markers := []string{"marker-value-4821", "marker_field_4821", "marker_key_4821", "marker-meta-4821", string(root.Key.Reveal()), string(newer.Key.Reveal())}
-	if _, err := s.Put(ctx, prod, map[string]redact.Value{markers[1]: redact.New([]byte(markers[0]))}, 0); err != nil {
+	markers := []string{"marker-value-4821", "marker_field_4821", "marker_key_4821", "marker-meta-4821", "marker-about-4821", string(root.Key.Reveal()), string(newer.Key.Reveal())}
+	if _, err := s.Put(ctx, prod, map[string]redact.Value{markers[1]: redact.New([]byte(markers[0]))}, time.Time{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SetMetadata(ctx, prod, map[string]string{markers[2]: markers[3]}, 0); err != nil {
+		t.Fatal(err)
+	}
+	about := shape.Shape{Environments: map[string]shape.Environment{"dev": {}}, Secrets: map[string]shape.Secret{"about": {About: markers[4]}}}
+	if _, err := s.ApplyShape(ctx, "about", about.Normalize(), "", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RotateKEK(ctx); err != nil {
@@ -307,7 +329,7 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	}
 
 	var dump strings.Builder
-	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "schema_migrations"} {
+	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "schema_migrations"} {
 		rows, err := pool.Query(ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			t.Fatal(err)
@@ -324,8 +346,8 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 		}
 	}
 	var tables int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 7 {
-		t.Errorf("%d tables (%v), but this test dumps 7: add the new one", tables, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 8 {
+		t.Errorf("%d tables (%v), but this test dumps 8: add the new one", tables, err)
 	}
 	sent := r.sent.String()
 	if !strings.Contains(sent, "quark") || !strings.Contains(dump.String(), "quark") {
@@ -356,7 +378,7 @@ func TestConcurrentWrites(t *testing.T) {
 				wg.Go(func() {
 					for n := range perServer {
 						value := fmt.Sprintf("%d-%d-%d", i, w, n)
-						number, err := s.Put(t.Context(), prod, one(value), store.AnyVersion)
+						number, err := s.Put(t.Context(), prod, one(value), time.Time{}, store.AnyVersion)
 						if err != nil {
 							t.Error(err)
 							return
@@ -405,7 +427,7 @@ func TestConcurrentWrites(t *testing.T) {
 							t.Error(err)
 							return
 						}
-						_, err = s.Put(t.Context(), dev, one(strconv.Itoa(count+1)), version)
+						_, err = s.Put(t.Context(), dev, one(strconv.Itoa(count+1)), time.Time{}, version)
 						switch {
 						case err == nil:
 							done++
@@ -429,7 +451,7 @@ func TestConcurrentWrites(t *testing.T) {
 		errs := make([]error, 8)
 		var wg sync.WaitGroup
 		for i := range errs {
-			wg.Go(func() { _, errs[i] = servers[i%2].Put(t.Context(), contested, one("x"), 0) })
+			wg.Go(func() { _, errs[i] = servers[i%2].Put(t.Context(), contested, one("x"), time.Time{}, 0) })
 		}
 		wg.Wait()
 		won := 0
