@@ -13,7 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strconv"
@@ -29,6 +32,11 @@ const (
 	// retryFor is how long a request is tried again while the server says it
 	// is unavailable.
 	retryFor = 30 * time.Second
+	// reconnectFor is how long a request is tried again while no server takes or
+	// finishes it, as when one is replaced or was killed.
+	reconnectFor = 6 * time.Second
+	// dialTimeout leaves time for a second try when a server's machine is gone.
+	dialTimeout = 3 * time.Second
 	// maxAnswer bounds what is read from a server.
 	maxAnswer = 8 << 20
 )
@@ -60,6 +68,7 @@ func New(address, caFile string, token redact.Value) (*Client, error) {
 func httpClient(cfg *tls.Config) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = cfg
+	transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
 	return &http.Client{
 		Transport:     transport,
 		Timeout:       time.Minute,
@@ -113,31 +122,73 @@ func IsStatus(err error, status int) bool {
 
 // Do sends in as JSON, unless it is nil, and decodes the answer into out,
 // unless that is nil. A 503 is tried again for a while, so every write that
-// must not happen twice needs a compare-and-set version.
+// must not happen twice needs a compare-and-set version. A lost connection is
+// tried again for less long, and only if the request did not leave or is one
+// that may be repeated.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	_, err := c.do(ctx, method, path, in, out, method == http.MethodGet || method == http.MethodPut)
+	return err
+}
+
+// do is Do. repeatable is for a request that does no harm when an earlier try
+// has worked and only its answer was lost. repeated reports whether that may
+// have happened.
+func (c *Client) do(ctx context.Context, method, path string, in, out any, repeatable bool) (repeated bool, err error) {
 	var body []byte
 	if in != nil {
-		var err error
 		if body, err = json.Marshal(in); err != nil {
-			return errors.New("encode the request")
+			return false, errors.New("encode the request")
 		}
 	}
-	deadline := time.Now().Add(c.retryFor)
+	start, pause := time.Now(), 100*time.Millisecond
 	for {
 		wait, err := c.once(ctx, method, path, body, out)
-		if !IsStatus(err, http.StatusServiceUnavailable) || time.Now().Add(wait).After(deadline) {
-			return err
+		limit := c.retryFor
+		if lost, ok := errors.AsType[*lostError](err); ok && (repeatable || !lost.sent) {
+			limit, wait, pause = reconnectFor, pause, min(2*pause, time.Second)
+			repeated = repeated || lost.sent
+		} else if IsStatus(err, http.StatusServiceUnavailable) {
+			repeated = true
+		} else {
+			return repeated, err
+		}
+		if time.Since(start)+wait > limit {
+			return repeated, err
 		}
 		select {
 		case <-ctx.Done():
-			return err
+			return repeated, err
 		case <-time.After(wait):
 		}
 	}
 }
 
+// lostError is a connection that failed, or was never made. sent is false when
+// the server cannot have the request.
+type lostError struct {
+	error
+	sent bool
+}
+
+func (e *lostError) Unwrap() error { return e.error }
+
+// lost makes err, from the transport, a lostError unless another try would end
+// the same way.
+func lost(ctx context.Context, err, explained error, sent bool) error {
+	_, untrusted := errors.AsType[*tls.CertificateVerificationError](err)
+	_, refused := errors.AsType[tls.AlertError](err)
+	_, notTLS := errors.AsType[tls.RecordHeaderError](err)
+	noName, isDNS := errors.AsType[*net.DNSError](err)
+	if ctx.Err() != nil || untrusted || refused || notTLS || isDNS && noName.IsNotFound {
+		return explained
+	}
+	return &lostError{explained, sent}
+}
+
 func (c *Client) once(ctx context.Context, method, path string, body []byte, out any) (wait time.Duration, err error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, bytes.NewReader(body))
+	sent := false
+	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent = true }})
+	req, err := http.NewRequestWithContext(traced, method, c.origin+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, fmt.Errorf("make the request: %w", err)
 	}
@@ -149,12 +200,12 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte, out
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, explain(c.origin, err)
+		return 0, lost(ctx, err, explain(c.origin, err), sent)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
 	if err != nil {
-		return 0, fmt.Errorf("read the answer from %s: %w", c.origin, err)
+		return 0, lost(ctx, err, fmt.Errorf("read the answer from %s (try again): %w", c.origin, err), true)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var failed struct {
@@ -252,7 +303,13 @@ func (c *Client) Put(ctx context.Context, a store.Address, fields map[string]str
 	if !expires.IsZero() {
 		in["expires_at"] = expires
 	}
-	err = c.Do(ctx, http.MethodPost, dataPath(a), in, &out)
+	repeated, err := c.do(ctx, http.MethodPost, dataPath(a), in, &out, true)
+	if repeated && IsStatus(err, http.StatusConflict) {
+		// The conflict can be with an earlier try, whose answer was lost.
+		if written, readErr := c.Get(ctx, a, cas+1); readErr == nil && maps.Equal(written.Fields, fields) {
+			return written.Version, nil, nil
+		}
+	}
 	return out.Data.Version, out.Warnings, err
 }
 

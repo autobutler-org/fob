@@ -40,6 +40,8 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.backup.last_success` | gauge | s | none | When the last backup that was uploaded was taken, as a Unix time. Every server reports the same, so take the maximum. Absent before the first one |
 | `fob.audit.write.failures` | counter | {failure} | none | Entries that could not be written to the audit log. The request got an error and did nothing |
 | `fob.audit.unsealed.age` | gauge | s | none | Age of the oldest audit entry that is in no seal, 0 if there is none. Every server reports the same, so take the maximum |
+| `fob.replicas` | gauge | {server} | none | Servers that run on this database. One that was killed counts for another minute. Every server reports the same, so take the maximum |
+| `fob.replica.configs` | gauge | {config} | none | Different server configs among them. More than 1 for longer than a rollout means that some servers did not get the new config. Take the maximum |
 | `fob.ready` | gauge | 1 | none | 1 once the root key has opened the store |
 | `db.client.operation.duration` | histogram | s | `db.system.name`, `db.operation.name`, `error.type` | Time of one query, by its fixed name |
 | `db.client.connection.count` | up-down counter | {connection} | `db.client.connection.pool.name`, `db.client.connection.state` | Database connections |
