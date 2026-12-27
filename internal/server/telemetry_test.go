@@ -18,10 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/db/dbtest"
 	"github.com/autobutler-org/fob/internal/policy"
 	"github.com/autobutler-org/fob/internal/rotate"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
+	"github.com/jackc/pgx/v5"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -377,7 +380,11 @@ func TestCanaries(t *testing.T) {
 		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}, policy.Rule{Project: "*", Env: []string{"previews"}, Can: policy.Write}), Accounts: true,
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
-	site.cfg.Rotators = map[string]rotate.Settings{"canary-project/canary-secret/dev": {With: rotate.KindRandom, Alphabet: "canry-lphbet"}}
+	app := dbtest.NewApplication(t, "canary_pg_")
+	site.cfg.Rotators = map[string]rotate.Settings{
+		"canary-project/canary-secret/dev": {With: rotate.KindRandom, Alphabet: "canry-lphbet"},
+		"canary-postgres/canary-db/dev":    {With: rotate.KindPostgres, Admin: "canary-postgres/canary-admin/dev", Roles: app.Roles},
+	}
 	stored := site.withBackups(t, "canary-bucket", "canary-access-key", "canary-secret-key")
 	called := site.withAlerts(t, "canary-callee-path")
 	s := site.start(t)
@@ -412,6 +419,7 @@ func TestCanaries(t *testing.T) {
 		"canary-value", "canary-field", "canary-unknown", "canary-url", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canry-lphbet", "canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
+		app.Database, dbtest.Password, "canary-db", "canary-postgres", "canary-admin",
 		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
 		"canary-callee-path", "canary-callee-answer", "canary-hook-owner", called.URL, "calls/hook", "calls/beat",
 	}
@@ -587,6 +595,76 @@ func TestCanaries(t *testing.T) {
 	if got := send(showRoute, token, ""); !strings.Contains(got.body, `"state":"done"`) {
 		t.Errorf("the rotation = %s\n%s", got.body, backgroundLog)
 	}
+	// One of a Postgres credential, after everything that can keep it from going on.
+	declared := shape.Shape{Environments: map[string]shape.Environment{"dev": {}}, Secrets: map[string]shape.Secret{
+		"canary-db": {Fields: map[string]shape.Type{"url": shape.URL}}, "canary-admin": {Fields: map[string]shape.Type{"url": shape.URL}},
+	}}
+	if _, err := site.store.ApplyShape(t.Context(), "canary-postgres", declared.Normalize(), "", true); err != nil {
+		t.Fatal(err)
+	}
+	const pgData, pgRotation = "/v1/secret/data/canary-postgres/", "/v1/fob/rotations/canary-postgres/canary-db/dev"
+	putURL := func(secret, databaseURL string) {
+		t.Helper()
+		s.want(t, 200, "POST", pgData+secret+"/dev", token, `{"data":{"url":"`+databaseURL+`"}}`)
+	}
+	admin := func(sql string) {
+		t.Helper()
+		if _, err := app.Superuser.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fails := func(word string) {
+		t.Helper()
+		before := backgroundLog.String()
+		turn()
+		if after := strings.TrimPrefix(backgroundLog.String(), before); !strings.Contains(after, `"error_type":"`+word+`"`) {
+			t.Errorf("the log has no %s:\n%s", word, after)
+		}
+	}
+	first := app.URL(app.Roles[0], dbtest.Password)
+	putURL("canary-db", strings.Replace(first, "/"+app.Database+"?", "/fob?", 1))
+	s.want(t, 200, "POST", pgRotation, token, "")
+	fails("rotator_admin")
+	putURL("canary-admin", app.URL(app.Rotator, dbtest.Password))
+	fails("own_store")
+	s.want(t, 200, "DELETE", pgRotation, token, "")
+	turn()
+	putURL("canary-db", app.URL("canary_pg_nobody", dbtest.Password))
+	s.want(t, 200, "POST", pgRotation, token, "")
+	fails("unsuitable")
+	s.want(t, 200, "DELETE", pgRotation, token, "")
+	turn()
+	putURL("canary-db", first)
+	putURL("canary-admin", app.URL(app.Rotator, "canary-wrong"))
+	s.want(t, 200, "POST", pgRotation, token, "")
+	fails("rotator")
+	putURL("canary-admin", app.URL(app.Rotator, dbtest.Password))
+	admin("REVOKE " + app.Roles[1] + " FROM " + app.Rotator)
+	fails("rotator_privileges")
+	admin("GRANT " + app.Roles[1] + " TO " + app.Rotator + " WITH ADMIN OPTION")
+	client, err := pgx.Connect(t.Context(), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn()
+	turn() // now that there is a backup
+	fails("in_use")
+	s.want(t, 200, "GET", pgRotation, token, "")
+	_ = client.Close(t.Context())
+	eventually(t, "the rotation of the Postgres credential", func() bool {
+		turn()
+		return s.want(t, 200, "GET", pgRotation, token, "").field(t, "state") == "done"
+	})
+	fresh, err := site.store.Get(t.Context(), store.Address{Project: "canary-postgres", Secret: "canary-db", Environment: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	made, err := url.Parse(string(fresh.Fields["url"].Reveal()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	madePassword, _ := made.User.Password()
+	markers = append(markers, "canary_pg_nobody", "canary-wrong", madePassword)
 	// Environments, a rename, a prune, and a value that two environments share.
 	const createRoute, pruneRoute = "POST /v1/fob/projects/{project}/environments", "POST /v1/fob/projects/{project}/shape/prune"
 	expect(200, write, token, good)
@@ -704,12 +782,15 @@ func TestCanaries(t *testing.T) {
 			}
 		}
 	}
+	if !c.saw("fob.rotation.runs", "fob.rotator", "postgres") || !c.saw("fob.provider.request.duration", "fob.provider", "postgres") {
+		t.Error("the metrics do not have the rotator postgres")
+	}
 	assertNoMarkers(t, places, markers)
 
 	// The audit log says who did what to which secret, and nothing else.
 	names := []string{
 		"canary-repository", "canary-run", "canary-renamed", "preview-canary", "canary-secret", "canary-project", "canary-adder", "canary-identity", "canary-role", "canary-user", "canary-login", "canary-path",
-		"demo-web1", w.web1.ID,
+		"demo-web1", w.web1.ID, "canary-postgres", "canary-db", "canary-admin",
 	}
 	for _, name := range names {
 		if !strings.Contains(audit, name) {

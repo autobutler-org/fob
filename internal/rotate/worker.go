@@ -131,6 +131,28 @@ func Start(ctx context.Context, st *store.Store, secrets map[store.Address]Setti
 	return start(ctx, st, nil, a, 0, s, registered)
 }
 
+// Abort ends a rotation that a person does not want to go on. What was handed out
+// already works until the grace period ends, unless it is a random value: Fob does
+// not end those anyway.
+func Abort(ctx context.Context, st *store.Store, a store.Address) (store.Rotation, error) {
+	r, err := st.LastRotation(ctx, a)
+	if errors.Is(err, store.ErrNotFound) {
+		err = store.ErrNoRotation
+	}
+	if err != nil {
+		return store.Rotation{}, err
+	}
+	var grace time.Duration
+	if r.Rotator != KindRandom {
+		var s Settings
+		if err := json.Unmarshal(r.Settings, &s); err != nil {
+			return store.Rotation{}, fmt.Errorf("decode the settings: %w", err)
+		}
+		grace, _ = shape.ParsePeriod(s.Grace)
+	}
+	return st.AbortRotation(ctx, a, grace)
+}
+
 func start(ctx context.Context, st *store.Store, l *store.Lease, a store.Address, old int64, s Settings, registered store.Shape) (store.Rotation, error) {
 	declared, ok := registered.Secrets[a.Secret]
 	if !ok {
@@ -170,7 +192,11 @@ func (w *Worker) advance(ctx context.Context, l store.Lease, r store.Rotation) e
 			if r.Finished() {
 				err = w.Store.SweptRotation(ctx, l, r, sweepRetry)
 			} else {
-				_, err = w.Store.RetryRotation(ctx, l, r)
+				reason := ""
+				if errors.Is(err, ErrInUse) {
+					reason = store.ReasonInUse
+				}
+				_, err = w.Store.RetryRotation(ctx, l, r, reason)
 			}
 			w.at()
 			if errors.Is(err, store.ErrRotationChanged) {
@@ -212,6 +238,13 @@ func (w *Worker) next(ctx context.Context, l store.Lease, r store.Rotation) (nex
 		return r, false, err
 	}
 	j.Old = old
+	// Without it a rotation that never made anything can still be cleaned up, or a
+	// wrong name in the config would keep the secret locked.
+	if j.Settings.Admin != "" && !r.Finished() && (r.State != store.RotationFailed || made != nil) {
+		if j.Admin, err = readAdmin(ctx, w.Store, j.Settings); err != nil {
+			return r, false, err
+		}
+	}
 	call := func(f func(context.Context) error) error { return w.call(ctx, l, f) }
 	save := func(f func(context.Context, store.Lease, store.Rotation) (store.Rotation, error)) (store.Rotation, bool, error) {
 		w.at()
@@ -248,6 +281,9 @@ func (w *Worker) next(ctx context.Context, l store.Lease, r store.Rotation) (nex
 		if err := call(func(ctx context.Context) error { return rotator.Sweep(ctx, j, made) }); err != nil {
 			return r, false, err
 		}
+		if err := call(func(ctx context.Context) error { return rotator.Enable(ctx, j, made) }); err != nil {
+			return r, false, err
+		}
 		if err := call(func(ctx context.Context) error { return rotator.Verify(ctx, j, made) }); err != nil {
 			return r, false, err
 		}
@@ -276,6 +312,10 @@ func (w *Worker) next(ctx context.Context, l store.Lease, r store.Rotation) (nex
 			return r, false, err
 		}
 		if !r.Revoking {
+			// Before it is too late for an abort.
+			if err := call(func(ctx context.Context) error { return rotator.Unused(ctx, j) }); err != nil {
+				return r, false, err
+			}
 			return save(w.Store.BeginRevoking)
 		}
 		if err := call(func(ctx context.Context) error { return rotator.Revoke(ctx, j) }); err != nil {
@@ -339,7 +379,7 @@ func Backlog(ctx context.Context, st *store.Store, secrets map[store.Address]Set
 			continue
 		}
 		at := r.StartedAt
-		if r.State == store.RotationDraining {
+		if !r.DrainUntil.IsZero() {
 			at = r.DrainUntil
 		}
 		if at.After(now) {

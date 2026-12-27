@@ -7,6 +7,9 @@ name: fob
 services:
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:18}
+    # A test reads the server's own log, to see that no password is in it. A
+    # service container in CI can only be given options for initdb.
+    command: postgres -c logging_collector=on
     environment:
       POSTGRES_USER: fob
       POSTGRES_PASSWORD: fob

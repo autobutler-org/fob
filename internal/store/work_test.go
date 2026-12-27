@@ -117,7 +117,7 @@ func TestPausedServerSavesNothing(t *testing.T) {
 		"comparison":   {store.WorkCompare, func(l store.Lease) error { _, err := paused.CompareAll(ctx, l); return err }},
 		"certificates": {store.WorkAlerts, func(l store.Lease) error { return paused.InspectCertificates(ctx, l) }},
 		"alerts":       {store.WorkAlerts, func(l store.Lease) error { return paused.SaveAlerts(ctx, l, alert, nil) }},
-		"a rotation":   {store.WorkRotate, func(l store.Lease) error { _, err := paused.RetryRotation(ctx, l, rotation); return err }},
+		"a rotation":   {store.WorkRotate, func(l store.Lease) error { _, err := paused.RetryRotation(ctx, l, rotation, ""); return err }},
 		"a new rotation": {store.WorkRotate, func(l store.Lease) error {
 			_, err := paused.StartRotation(ctx, &l, app("token", "dev"), 1, "random", []byte(`{}`))
 			return err

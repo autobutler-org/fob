@@ -38,6 +38,7 @@ alerts:                            # default none; secrets that have the URLs to
   heartbeat: fob/heartbeat-url/main
 rotators:                          # default none; who replaces a value that is older than its rotate, see rotation.md
   quark/session-key/prod: {with: random, grace: 24h}
+  quark/db/prod: {with: postgres, admin: infra/postgres-admin/prod, roles: [quark_a, quark_b]}   # see postgres.md
   quark/payments/prod: {with: external}
 development: false                 # default; true allows a server with no recovery keys, for no real secrets
 roles:
@@ -61,7 +62,7 @@ So Postgres has to allow (servers + 1) × (`pool` + 4) connections: a rollout ha
 --config` compares this with the limits of Postgres, less what others use.
 
 `fob doctor --config` also checks what the servers that run now have in common, the certificate, the keys, each issuer,
-the clock and the age of the last backup, and says how to fix what it finds.
+the clock, the age of the last backup and the roles of each `postgres` rotator, and says how to fix what it finds.
 
 ## The servers' database role
 

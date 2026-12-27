@@ -21,7 +21,15 @@ func TestSettings(t *testing.T) {
 		{Settings{With: "external"}, ""},
 		{Settings{With: "external", Grace: "1d"}, "external takes no other settings"},
 		{Settings{}, "is not a rotator"},
-		{Settings{With: "webhook"}, "use random or external"},
+		{Settings{With: "webhook"}, "use one of random, postgres, external"},
+		{Settings{With: "postgres", Admin: "infra/pg/prod", Roles: [2]string{"quark_a", "quark-b"}}, ""},
+		{Settings{With: "postgres", Roles: [2]string{"quark_a", "quark_b"}}, "admin: name the secret"},
+		{Settings{With: "postgres", Admin: "postgres://u:p@h/db", Roles: [2]string{"quark_a", "quark_b"}}, "admin: name the secret"},
+		{Settings{With: "postgres", Admin: "infra/pg/prod"}, "roles: name two different"},
+		{Settings{With: "postgres", Admin: "infra/pg/prod", Roles: [2]string{"quark_a", "quark_a"}}, "roles: name two different"},
+		{Settings{With: "postgres", Admin: "infra/pg/prod", Roles: [2]string{"quark_a", `b" SUPERUSER`}}, "roles: name two different"},
+		{Settings{With: "postgres", Admin: "infra/pg/prod", Roles: [2]string{"quark_a", "quark_b"}, Length: 30}, "no length"},
+		{Settings{With: "random", Admin: "infra/pg/prod"}, "random takes no admin"},
 		{Settings{With: "random", Grace: "soon"}, "grace"},
 		{Settings{With: "random", Length: 21}, "128 random bits"},
 		{Settings{With: "random", Length: -1}, "128 random bits"},
@@ -34,7 +42,7 @@ func TestSettings(t *testing.T) {
 		if c.mistake == "" && err != nil || c.mistake != "" && (err == nil || !strings.Contains(err.Error(), c.mistake)) {
 			t.Errorf("%+v: %v, want %q", c.settings, err, c.mistake)
 		}
-		if err == nil && got.Automatic() && (got.Grace == "" || got.Length == 0 || got.Alphabet == "") {
+		if err == nil && got.Automatic() && got.Grace == "" || err == nil && got.With == KindRandom && (got.Length == 0 || got.Alphabet == "") {
 			t.Errorf("%+v is not complete", got)
 		}
 	}
@@ -108,7 +116,7 @@ func TestRandomRotation(t *testing.T) {
 	}
 	c := &credential{site, at("key"), &provider{}, settings}
 	a := c.server("a", nil)
-	a.Secrets, a.Rotators = secrets, Rotators()
+	a.Secrets, a.Rotators = secrets, Rotators(nil)
 	site.exec(`UPDATE secret_versions SET created_at = now() - interval '2 days' WHERE secret = 'mine'`)
 	c.finish(a)
 	v, err := site.Get(ctx, at("key"))

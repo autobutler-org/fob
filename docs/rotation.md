@@ -5,12 +5,14 @@
 ```yaml
 rotators:
   quark/session-key/prod: {with: random, grace: 24h}
+  quark/db/prod: {with: postgres, admin: infra/postgres-admin/prod, roles: [quark_a, quark_b]}
   quark/payments/prod: {with: external}
 ```
 
 | `with` | Who replaces the value |
 | --- | --- |
 | `random` | The servers write a new random value. For keys that only your own services check, such as one that signs sessions |
+| `postgres` | The servers alternate between two login roles of a Postgres server, see [postgres.md](postgres.md) |
 | `external` | A workflow or a person, see [below](#an-external-rotation). The servers only tell you when it is late |
 
 A secret with no rotator is treated like an `external` one. Restart the servers after changing the config, and check it with
@@ -22,8 +24,14 @@ A secret with no rotator is treated like an `external` one. Restart the servers 
 | `length` | Number of characters, up to 4096. Default 43 |
 | `alphabet` | The characters to choose from. Default letters and digits |
 
-A value must have at least 128 random bits. The secret needs a value to begin with, one field of type `string`, and no
-`expiry: required`. Nothing is rotated in preview environments. The servers need a [backup bucket](recovery.md#set-up), unless
+| Setting of `postgres` | |
+| --- | --- |
+| `grace` | As above |
+| `admin` | The secret in Fob that has the URL of a role which may change the two roles, as `PROJECT/SECRET/ENV` |
+| `roles` | The two login roles |
+
+A random value must have at least 128 random bits, and is for a secret with one field of type `string`. Every secret needs a
+value to begin with, and no `expiry: required`. Nothing is rotated in preview environments. The servers need a [backup bucket](recovery.md#set-up), unless
 the config says `development: true`: an old credential is given up only once a backup has the new one.
 
 ## What happens
@@ -45,6 +53,8 @@ states. Each is saved before the next step begins, so if that server dies, anoth
 - **Something that fails is tried again**, after a minute at first and after an hour at most. If that goes on for a day before
   the new version is published, the rotation fails, the old version stays, and the [webhook](observability.md#messages-about-secrets)
   gets a message with the owner. The next try is a day later. After publishing, it is tried until it works, with a message a day.
+- **A credential that is in use is not revoked**, where Fob can tell: for `postgres` that is a role with open sessions. The webhook
+  gets a message at once and then every day, and it can still be aborted.
 - **One rotation at a time** for each secret in each environment. Until it is over, the value cannot be written or deleted, and
   the secret cannot be renamed or pruned.
 - For 30 days after the end, a server looks once a day for credentials that the rotation left behind, and removes them.
@@ -74,7 +84,7 @@ fob rotate --abort quark/session-key/prod
 ```
 
 Starting and aborting need `write`, and `--status` needs `check`. `--abort` makes the old version current again and removes the new
-credential. Once the old one is being revoked there is nothing to go back to, and it is refused. After an abort the schedule
+credential. If services could already get the new one, it works for another `grace`, so that they can read the old one again. Once the old one is being revoked there is nothing to go back to, and it is refused. After an abort the schedule
 waits for a day.
 
 After a [restore](recovery.md) nothing is rotated until someone runs `fob rotate --resume --config /etc/fob/config.yaml` where

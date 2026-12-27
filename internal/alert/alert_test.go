@@ -316,7 +316,13 @@ func TestRotationsByFob(t *testing.T) {
 		s.want("each day after it", "The rotation of app/key in prod tries in vain since "+on+" to go on. Both versions still work, and the new one is current: see the servers' log and `fob rotate --status`. Owner: platform")
 		s.want("the same day")
 	}
-	exec(`UPDATE rotations SET state = 'published', failures = 0, failing_since = NULL, backup_after = $1 WHERE number = 2`, since)
+	exec(`UPDATE rotations SET reason = 'in-use', failures = 1, failing_since = $1 WHERE number = 2`, s.now)
+	inUse := "The rotation of app/key in prod waits since " + s.now.UTC().Format(time.DateOnly) + ", because something is still connected with the old credential. It was not disabled, and the new one is current: restart whatever still uses the old one. Owner: platform"
+	s.want("at once when the old credential is in use", inUse)
+	s.want("the same day")
+	s.now = s.now.Add(day)
+	s.want("a day later", inUse)
+	exec(`UPDATE rotations SET state = 'published', reason = '', failures = 0, failing_since = NULL, backup_after = $1 WHERE number = 2`, since)
 	s.now = s.now.Add(day)
 	s.want("without backups", "The rotation of app/key in prod waits since "+on+" for a backup that has the new version. The old one still works: see the servers' log. Owner: platform")
 	exec(`UPDATE rotations SET state = 'done', finished_at = now()`)

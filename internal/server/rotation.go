@@ -18,7 +18,7 @@ const opRotation = "rotation"
 // schedule, so it is no failure of this work.
 func (s *Server) rotate(ctx context.Context, st *store.Store, l store.Lease, log *slog.Logger) (time.Time, error) {
 	w := rotate.Worker{
-		Store: st, Secrets: s.rotators, Rotators: rotate.Rotators(),
+		Store: st, Secrets: s.rotators, Rotators: rotate.Rotators(s.telemetry.ProviderRequest),
 		Finished: func(rotator, result string) {
 			s.telemetry.RotationRun(ctx, rotator, result)
 			log.Info("a rotation ended", "rotator", rotator, "result", result)
@@ -68,7 +68,7 @@ func (s *Server) abortRotation(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := who.store.AbortRotation(req.Context(), a)
+	r, err := rotate.Abort(req.Context(), who.store, a)
 	return describeRotation(who, r, err)
 }
 

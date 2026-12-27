@@ -27,19 +27,30 @@ import (
 const (
 	// KindRandom makes a random value.
 	KindRandom = "random"
+	// KindPostgres alternates between two login roles of a Postgres server.
+	KindPostgres = "postgres"
 	// KindExternal is for what a workflow or a person rotates. Fob only tells
 	// when that is late.
 	KindExternal = "external"
 )
 
 // Kinds lists every kind.
-func Kinds() []string { return []string{KindRandom, KindExternal} }
+func Kinds() []string { return []string{KindRandom, KindPostgres, KindExternal} }
 
 var (
 	// ErrUnsuitable is returned for a secret that its rotator cannot rotate.
-	ErrUnsuitable = errors.New("the random rotator is for a secret with one field of type string")
+	ErrUnsuitable = errors.New("the secret is not one that its rotator can rotate")
 	// ErrNoRotator is returned for a secret that Fob does not rotate.
 	ErrNoRotator = errors.New("this server has no rotator for it")
+	// ErrInUse is returned while someone uses a credential that is about to stop
+	// working.
+	ErrInUse = errors.New("something is still connected with it")
+	// ErrAdmin is returned when there is no credential to change others with.
+	ErrAdmin = errors.New("the secret that admin names is not set, or has no field url")
+	// ErrPrivileges is returned when that credential may not do what it has to.
+	ErrPrivileges = errors.New("run this as an administrator of that Postgres")
+	// ErrOwnStore is returned for Fob's own database.
+	ErrOwnStore = errors.New("this database holds a Fob store, and Fob does not rotate its own credential: name another secret under rotators, and change this one by hand")
 	// ErrCall is returned for whatever error a Rotator had.
 	ErrCall = errors.New("the rotator failed")
 )
@@ -62,6 +73,10 @@ type Settings struct {
 	// Length and Alphabet are for random values.
 	Length   int    `json:"length,omitempty"   yaml:"length"`
 	Alphabet string `json:"alphabet,omitempty" yaml:"alphabet"`
+	// Admin is the PROJECT/SECRET/ENV in this store that has the credential which
+	// may change the two Roles. Both are for Postgres.
+	Admin string    `json:"admin,omitempty" yaml:"admin"`
+	Roles [2]string `json:"roles,omitzero"  yaml:"roles"`
 	// NeedsBackup is set unless the servers make no backups. The old credential
 	// is then kept until a backup has the new one.
 	NeedsBackup bool `json:"needs_backup,omitempty" yaml:"-"`
@@ -72,6 +87,7 @@ func (s Settings) Automatic() bool { return s.With != KindExternal }
 
 // Complete fills in defaults and returns every mistake.
 func (s Settings) Complete() (Settings, error) {
+	var errs []error
 	switch s.With {
 	case KindExternal:
 		if s != (Settings{With: KindExternal}) {
@@ -79,15 +95,22 @@ func (s Settings) Complete() (Settings, error) {
 		}
 		return s, nil
 	case KindRandom:
+		if s.Admin != "" || s.Roles != [2]string{} {
+			errs = append(errs, errors.New("random takes no admin and no roles"))
+		}
+	case KindPostgres:
+		errs = append(errs, s.checkPostgres())
 	default:
-		return s, fmt.Errorf("with: %q is not a rotator: use %s", s.With, strings.Join(Kinds(), " or "))
+		return s, fmt.Errorf("with: %q is not a rotator: use one of %s", s.With, strings.Join(Kinds(), ", "))
 	}
-	var errs []error
 	if s.Grace == "" {
 		s.Grace = defaultGrace
 	}
 	if _, ok := shape.ParsePeriod(s.Grace); !ok {
 		errs = append(errs, errors.New("grace: use a number of hours or days, such as 24h or 7d"))
+	}
+	if s.With != KindRandom {
+		return s, errors.Join(errs...)
 	}
 	if s.Length == 0 {
 		s.Length = defaultLength
@@ -118,6 +141,9 @@ type Job struct {
 	// Old are the fields of the version that is replaced, or nil if they are
 	// gone.
 	Old Fields
+	// Admin are the fields of the secret that Settings.Admin names. They are
+	// there until the rotation is finished.
+	Admin Fields
 }
 
 // Fields is the content of one version of a secret.
@@ -134,9 +160,14 @@ type Rotator interface {
 	// may have made one that was not saved. Create must not remove that, since
 	// it may be another server's and in use by now: Sweep does.
 	Create(ctx context.Context, j Job) (Fields, error)
+	// Enable makes made work, for a service where Create could not do so without
+	// changing something that may be in use. made is saved by now.
+	Enable(ctx context.Context, j Job, made Fields) error
 	// Verify uses made for real. An error means that it does not work, or not
 	// yet.
 	Verify(ctx context.Context, j Job, made Fields) error
+	// Unused returns ErrInUse while someone is seen to use j.Old.
+	Unused(ctx context.Context, j Job) error
 	// Revoke makes j.Old stop working.
 	Revoke(ctx context.Context, j Job) error
 	// Remove undoes Create after a rotation failed. made is nil if it was never
@@ -148,10 +179,14 @@ type Rotator interface {
 }
 
 // Automatic lists the kinds that Fob does itself.
-func Automatic() []string { return []string{KindRandom} }
+func Automatic() []string { return []string{KindRandom, KindPostgres} }
 
-// Rotators returns the rotator of each of them.
-func Rotators() map[string]Rotator { return map[string]Rotator{KindRandom: random{}} }
+// Rotators returns the rotator of each of them. observe is told about each request
+// to another service, with the kind of rotator, how long it took and whether it
+// was answered.
+func Rotators(observe func(ctx context.Context, provider string, took time.Duration, ok bool)) map[string]Rotator {
+	return map[string]Rotator{KindRandom: random{}, KindPostgres: postgres{observe}}
+}
 
 // random has nobody to tell about a new value: services ask Fob for both versions
 // until the grace period ends. So there is nothing to revoke or to sweep.
@@ -184,21 +219,28 @@ func (random) Verify(_ context.Context, j Job, made Fields) error {
 	return nil
 }
 
+func (random) Enable(context.Context, Job, Fields) error { return nil }
+func (random) Unused(context.Context, Job) error         { return nil }
 func (random) Revoke(context.Context, Job) error         { return nil }
 func (random) Remove(context.Context, Job, Fields) error { return nil }
 func (random) Sweep(context.Context, Job, Fields) error  { return nil }
 
+var errRandom = fmt.Errorf("%w: random is for one field of type string", ErrUnsuitable)
+
 // suitable checks what can be known before a rotation begins.
 func suitable(s Settings, declared shape.Secret) error {
+	if s.With == KindPostgres {
+		return suitsPostgres(declared)
+	}
 	if s.With != KindRandom {
 		return nil
 	}
 	if len(declared.Fields) != 1 {
-		return ErrUnsuitable
+		return errRandom
 	}
 	for _, t := range declared.Fields {
 		if t != shape.String {
-			return ErrUnsuitable
+			return errRandom
 		}
 	}
 	return nil

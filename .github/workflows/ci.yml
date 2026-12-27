@@ -56,6 +56,7 @@ jobs:
           POSTGRES_USER: fob
           POSTGRES_PASSWORD: fob
           POSTGRES_DB: fob
+          POSTGRES_INITDB_ARGS: --set=logging_collector=on # a test reads the log
         ports:
           - 5432:5432
         options: >-

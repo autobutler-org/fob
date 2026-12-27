@@ -31,7 +31,8 @@ internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and t
 internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
                     token's claims; workloadtest/ is an issuer for tests
 internal/alert/     which alerts about secrets are due, and the calls to the webhook and the heartbeat address; no clock of its own
-internal/rotate/    replaces credentials: takes each rotation from one saved state to the next, and the rotators; the state is in store
+internal/rotate/    replaces credentials: takes each rotation from one saved state to the next, and the rotators (postgres.go connects to
+                    the databases of applications); the state is in store
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/backup/    recovery keys, the encrypted archive, uploading it to S3, and restoring it; testdata/ has a backup of each schema version
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
@@ -47,7 +48,7 @@ packaging/          systemd/ (the units), monitoring/ (dashboard, rules, probe),
 action.yml          the GitHub Action that installs a pinned release
 compose.yaml        the development Postgres, on loopback
 e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/deploy
-docs/               manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); rotation.md (the states of a rotation, and writing an external one); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
+docs/               postgres.md (setting up a Postgres credential for rotation; tests run its SQL); manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); rotation.md (the states of a rotation, and writing an external one); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
 .github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-deploy, make check, govulncheck, packaging, kind, systemd), release.yml (on a tag: binaries, image, chart and their attestations), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
@@ -96,7 +97,8 @@ A new table goes into `backedUp` or `leftOut` in `internal/db/dump.go`. After ad
 
 A rotation (`internal/rotate`) saves each state before the outside calls that belong to it, and every change of it goes through
 `Store.change`. A call can come after another server went on, so a `Rotator` never removes anything in `Create`, and
-`revoking` is committed before the first `Revoke`. `TestStoppedAtEveryStep` stops a server around every call and commit.
+`revoking` is committed before the first `Revoke`. What changes something that may be in use, such as a role's password, goes into
+`Enable`, which comes after the new credential is saved. `TestStoppedAtEveryStep` stops a server around every call and commit.
 
 ## Secrets
 

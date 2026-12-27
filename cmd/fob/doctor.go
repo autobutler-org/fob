@@ -20,6 +20,7 @@ import (
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/server"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
@@ -37,8 +38,9 @@ func doctorCommand() command {
 		about: `Check that the server answers and that your login works. With --config, check a
 server's own setup where it runs: its config, certificate, root key, database
 schema, that it can get the keys of each issuer, that the servers which run now
-agree with each other, that Postgres has room for their connections, the clock
-and the age of the last backup. It exits 1 if anything needs fixing.
+agree with each other, that Postgres has room for their connections, the clock,
+the age of the last backup, and the roles of each Postgres credential that the
+servers rotate. It exits 1 if anything needs fixing.
 
 With --roles, print every role in the server config, with the ones its projects
 stand for.`,
@@ -284,12 +286,21 @@ func checkRotators(ctx context.Context, cfg config.Config, st *store.Store, repo
 	if !report("secrets of the rotators", err) {
 		return
 	}
+	settings, err := cfg.Rotations()
+	if !report("rotators", err) {
+		return
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Rotators)) {
 		parts := strings.Split(name, "/") // three, as the config was checked
 		if declared, ok := shapes[parts[0]].Secrets[parts[1]]; !ok || declared.State != shape.Active {
 			note("rotators names " + name + ", and no fob.yaml declares that secret now: correct the name, or remove it")
+			continue
 		} else if declared.Rotate == "" {
 			note(name + " has a rotator and no interval, so nothing makes it due: set rotate in fob.yaml")
+		}
+		a := store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}
+		if settings[a].With == rotate.KindPostgres {
+			report("Postgres roles of "+name, rotate.CheckPostgres(ctx, st, a, settings[a], shapes[a.Project].Secrets[a.Secret].Secret))
 		}
 	}
 }

@@ -101,25 +101,37 @@ type Alerts struct {
 }
 
 // Webhook returns where the messages go. It reports false when there is none.
-func (c Config) Webhook() (store.Address, bool) { return parseAddress(c.Alerts.Webhook) }
+func (c Config) Webhook() (store.Address, bool) { return store.ParseAddress(c.Alerts.Webhook) }
 
 // Heartbeat returns what is called while the servers do their work. It reports
 // false when there is none.
-func (c Config) Heartbeat() (store.Address, bool) { return parseAddress(c.Alerts.Heartbeat) }
+func (c Config) Heartbeat() (store.Address, bool) { return store.ParseAddress(c.Alerts.Heartbeat) }
 
 // Rotations returns how to rotate each secret that the config names, with every
 // default filled in.
 func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 	all := make(map[store.Address]rotate.Settings, len(c.Rotators))
 	var errs []error
+	taken := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(c.Rotators)) {
-		a, ok := parseAddress(name)
+		a, ok := store.ParseAddress(name)
 		settings, err := c.Rotators[name].Complete()
 		switch {
 		case !ok:
 			err = errors.Join(errors.New("name the secret as PROJECT/SECRET/ENV"), err)
 		case shape.IsPreview(a.Environment):
 			err = errors.Join(errors.New("nothing is rotated in a preview environment"), err)
+		case settings.Admin == name:
+			err = errors.Join(errors.New("admin: name another secret: this one cannot change its own password"), err)
+		}
+		if settings.With == rotate.KindPostgres {
+			for _, role := range settings.Roles {
+				at := settings.Admin + " " + role
+				if other, ok := taken[at]; ok {
+					err = errors.Join(err, fmt.Errorf("roles: %s is one of the roles of %s already: give each secret two of its own", role, other))
+				}
+				taken[at] = name
+			}
 		}
 		if settings.Automatic() {
 			settings.NeedsBackup = c.Backup.Bucket != nil
@@ -136,7 +148,7 @@ func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 func (a Alerts) validate() error {
 	var errs []error
 	for _, to := range []struct{ key, address string }{{"webhook", a.Webhook}, {"heartbeat", a.Heartbeat}} {
-		if _, ok := parseAddress(to.address); !ok && to.address != "" {
+		if _, ok := store.ParseAddress(to.address); !ok && to.address != "" {
 			errs = append(errs, fmt.Errorf("alerts.%s must name the secret in Fob that has the URL, as PROJECT/SECRET/ENV", to.key))
 		}
 	}
@@ -172,19 +184,11 @@ func (b Backup) Destination() (backup.Bucket, bool) {
 	if b.Bucket == nil {
 		return backup.Bucket{}, false
 	}
-	secret, _ := parseAddress(b.Bucket.Secret)
+	secret, _ := store.ParseAddress(b.Bucket.Secret)
 	return backup.Bucket{
 		Endpoint: strings.TrimSuffix(b.Bucket.Endpoint, "/"), Name: b.Bucket.Name,
 		Region: cmp.Or(b.Bucket.Region, defaultRegion), Secret: secret,
 	}, true
-}
-
-func parseAddress(text string) (store.Address, bool) {
-	parts := strings.Split(text, "/")
-	if len(parts) != 3 || slices.ContainsFunc(parts, func(p string) bool { return !store.ValidName(p) }) {
-		return store.Address{}, false
-	}
-	return store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}, true
 }
 
 func (b Bucket) validate() error {
@@ -202,7 +206,7 @@ func (b Bucket) validate() error {
 	if !regionName.MatchString(b.Region) {
 		errs = append(errs, errors.New("region must be the name of a region, such as us-east-1"))
 	}
-	if _, ok := parseAddress(b.Secret); !ok {
+	if _, ok := store.ParseAddress(b.Secret); !ok {
 		errs = append(errs, errors.New("secret must name the secret in Fob that has the bucket's credentials, as PROJECT/SECRET/ENV"))
 	}
 	return errors.Join(errs...)

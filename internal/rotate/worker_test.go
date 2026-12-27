@@ -30,6 +30,8 @@ type provider struct {
 	broken bool
 	// down makes every call fail.
 	down bool
+	// busy says that someone still uses the old credential.
+	busy bool
 	// ended records each credential that a call took away, and by which server.
 	ended []string
 	// settings are those that calls came with.
@@ -85,6 +87,19 @@ func (s seen) Verify(_ context.Context, j Job, made Fields) error {
 	return s.effect(j, func() error {
 		if _, ok := s.live[value(made)]; !ok || s.broken {
 			return errProvider
+		}
+		return nil
+	})
+}
+
+func (s seen) Enable(_ context.Context, j Job, _ Fields) error {
+	return s.effect(j, func() error { return nil })
+}
+
+func (s seen) Unused(_ context.Context, j Job) error {
+	return s.effect(j, func() error {
+		if s.busy {
+			return ErrInUse
 		}
 		return nil
 	})
@@ -447,6 +462,40 @@ func TestOldCredentialOutlivesEverything(t *testing.T) {
 	}
 }
 
+// TestInUse has somebody who does not give up the old credential.
+func TestInUse(t *testing.T) {
+	site := newSite(t)
+	for name, abort := range map[string]bool{"until-it-goes": false, "until-an-abort": true} {
+		t.Run(name, func(t *testing.T) {
+			c := site.credential(name)
+			a := c.server("a", nil)
+			c.busy = true
+			for range 4 {
+				c.later()
+				if err := a.tick(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if r := c.last(); r.State != store.RotationDraining || r.Reason != store.ReasonInUse || r.Revoking || r.Failures == 0 || len(c.ended) != 0 {
+				t.Fatalf("while it is in use: %+v, and %q was revoked", r, c.ended)
+			}
+			state := store.RotationDone
+			if abort {
+				state = store.RotationFailed
+				if _, err := Abort(t.Context(), c.Store, c.Address); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.busy = false
+			c.finish(a)
+			c.assertOne("at the end", state)
+			if r := c.last(); r.Reason == store.ReasonInUse {
+				t.Errorf("the reason stays: %+v", r)
+			}
+		})
+	}
+}
+
 // TestSettingsOfTheBeginning changes the config in the middle, as far as leaving
 // the secret out of it.
 func TestSettingsOfTheBeginning(t *testing.T) {
@@ -538,7 +587,7 @@ func TestAbort(t *testing.T) {
 		t.Run(string(state), func(t *testing.T) {
 			c := site.credential(fmt.Sprintf("app%d", i))
 			a := c.server("a", nil)
-			if _, err := c.AbortRotation(t.Context(), c.Address); !errors.Is(err, store.ErrNoRotation) {
+			if _, err := Abort(t.Context(), c.Store, c.Address); !errors.Is(err, store.ErrNoRotation) {
 				t.Errorf("with none = %v", err)
 			}
 			switch state {
@@ -560,13 +609,13 @@ func TestAbort(t *testing.T) {
 			if r := c.last(); r.State != state {
 				t.Fatalf("the rotation is %s", r.State)
 			}
-			if r, err := c.AbortRotation(t.Context(), c.Address); err != nil || r.State != store.RotationFailed || r.Reason != store.ReasonAborted {
+			if r, err := Abort(t.Context(), c.Store, c.Address); err != nil || r.State != store.RotationFailed || r.Reason != store.ReasonAborted {
 				t.Fatalf("abort = %+v, %v", r, err)
 			}
 			if v, err := c.Get(t.Context(), c.Address); err != nil || value(v.Fields) != "by-hand" || v.Number != 1 {
 				t.Errorf("right after the abort the value is %q, %v", value(v.Fields), err)
 			}
-			if _, err := c.AbortRotation(t.Context(), c.Address); !errors.Is(err, store.ErrNoRotation) {
+			if _, err := Abort(t.Context(), c.Store, c.Address); !errors.Is(err, store.ErrNoRotation) {
 				t.Errorf("a second abort = %v", err)
 			}
 			c.down, c.broken = false, false
@@ -607,12 +656,12 @@ func TestAbort(t *testing.T) {
 		if !c.last().Revoking || len(c.ended) != 0 {
 			t.Fatalf("not in the middle: %+v", c.last())
 		}
-		if _, err := c.AbortRotation(t.Context(), c.Address); !errors.Is(err, store.ErrRevoking) {
+		if _, err := Abort(t.Context(), c.Store, c.Address); !errors.Is(err, store.ErrRevoking) {
 			t.Errorf("abort = %v", err)
 		}
 		c.finish(a)
 		c.assertOne("after the refused abort", store.RotationDone)
-		if _, err := c.AbortRotation(t.Context(), c.Address); !errors.Is(err, store.ErrNoRotation) {
+		if _, err := Abort(t.Context(), c.Store, c.Address); !errors.Is(err, store.ErrNoRotation) {
 			t.Errorf("abort at the end = %v", err)
 		}
 	})
@@ -623,7 +672,7 @@ func TestAbortDuringACall(t *testing.T) {
 	c := newSite(t).credential("app")
 	a := c.server("a", func() {
 		if len(c.live) == 2 && c.last().State == store.RotationPlanned {
-			if _, err := c.AbortRotation(t.Context(), c.Address); err != nil {
+			if _, err := Abort(t.Context(), c.Store, c.Address); err != nil {
 				t.Error(err)
 			}
 		}

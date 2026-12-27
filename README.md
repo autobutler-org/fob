@@ -49,7 +49,7 @@ A Linux host logs in with a key that never leaves it: `fob host-key create` make
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys,
 [docs/linux.md](docs/linux.md) and [docs/digitalocean.md](docs/digitalocean.md) install one on a Linux machine and on Kubernetes,
 [docs/from-nothing.md](docs/from-nothing.md) brings one back when everything else is gone,
-[docs/recovery.md](docs/recovery.md) says how to back it up and restore it, [docs/rotation.md](docs/rotation.md) how to rotate secrets, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
+[docs/recovery.md](docs/recovery.md) says how to back it up and restore it, [docs/rotation.md](docs/rotation.md) how to rotate secrets, [docs/postgres.md](docs/postgres.md) how to rotate a Postgres credential, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
 
 ## What the post-quantum claim covers
 

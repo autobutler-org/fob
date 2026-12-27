@@ -119,9 +119,15 @@ func describeRotation(r client.Rotation) string {
 		}
 		if r.FinishedAt == "" {
 			b.WriteString(". A server still has to remove the new credential")
+			if r.DrainUntil != "" {
+				b.WriteString(", which works until " + r.DrainUntil)
+			}
 		}
 	default:
 		b.WriteString("this fob does not know that state, so get a newer one")
+	}
+	if r.Reason == store.ReasonInUse {
+		b.WriteString(". It waits because something is still connected with the credential that it has to change or disable: restart whatever that is")
 	}
 	if r.Failures > 0 {
 		fmt.Fprintf(&b, ". It failed %d times, and is tried again at %s", r.Failures, r.NextAt)
