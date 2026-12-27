@@ -30,6 +30,9 @@ audit_retention_days: 365          # default; how long the audit log is kept
 recovery_recipients: [age1pq1..., age1pq1...]   # at least two, from `fob keys recovery`; see recovery.md
 backup:                            # default none; where the hourly backups go, see recovery.md
   bucket: {endpoint: https://nyc3.digitaloceanspaces.com, name: example-fob-backup, secret: fob/backup/main}
+alerts:                            # default none; secrets that have the URLs to call, see observability.md
+  webhook: fob/alerts-webhook/main
+  heartbeat: fob/heartbeat-url/main
 development: false                 # default; true allows a server with no recovery keys, for no real secrets
 roles:
   administrators: {people: [sam], accounts: true}
@@ -45,7 +48,8 @@ roles:
 
 The database URL needs `sslmode=verify-full`. One on the same machine can have `sslmode=disable` instead.
 
-Each server opens one more connection than `pool`, for sealing [the audit log](audit.md).
+Each server opens up to four more connections than `pool`: one for sealing [the audit log](audit.md) and three for the other
+work in the background, so that requests never wait for either.
 
 ## The servers' database role
 
@@ -296,9 +300,11 @@ a secret with `expiry: required`, a write without it is refused, and so is metad
 Every value read is recorded with who read it, at most once a minute for each secret. A value that cannot be recorded is
 not returned.
 
-Every server looks once a minute for work that is due: deleting preview environments whose time is up, and the daily
-comparison of [protected values](manifest.md#the-same-value-in-two-environments), and the hourly [backup](recovery.md). Postgres sees to it that one of them
-does each piece, and if that one dies another does it.
+Every server looks once a minute for work that is due: deleting preview environments whose time is up, the daily
+comparison of [protected values](manifest.md#the-same-value-in-two-environments), the hourly [backup](recovery.md), and
+[alerts and the heartbeat](observability.md#messages-about-secrets). No server is in charge. One of them claims each piece
+in Postgres for a limited time, and if it dies another does the work when that time is over. A server that was paused for
+longer than that can save nothing afterwards.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
 seconds.

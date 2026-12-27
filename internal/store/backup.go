@@ -71,27 +71,6 @@ func Adopt(ctx context.Context, tx pgx.Tx, root envelope.RootKey) error {
 	return s.record(ctx, q, Operator("backup.restore"))
 }
 
-// ClaimBackup reports whether this server should make the hourly backup now. No
-// other server gets it for the next BackupLease, or until PostponeBackup.
-func (s *Store) ClaimBackup(ctx context.Context) (bool, error) {
-	// The claim is left to servers of the release that migrated.
-	if err := db.CheckNotNewer(ctx, s.pool); err != nil {
-		return false, err
-	}
-	n, err := s.queries().ClaimBackup(ctx)
-	if err != nil {
-		return false, fmt.Errorf("claim the backup: %w", err)
-	}
-	return n > 0, nil
-}
-
-// BackupLease is how long ClaimBackup gives a server. It is also in the query.
-const BackupLease = 30 * time.Minute
-
-// PostponeBackup gives up the claim after a failure. The next try, by any
-// server, is in five minutes.
-func (s *Store) PostponeBackup(ctx context.Context) error { return s.queries().PostponeBackup(ctx) }
-
 // RecordBackup notes that a backup taken at that time was uploaded.
 func (s *Store) RecordBackup(ctx context.Context, taken time.Time) error {
 	if err := s.queries().RecordBackup(ctx, taken); err != nil {

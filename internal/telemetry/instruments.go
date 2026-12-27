@@ -34,6 +34,7 @@ type instruments struct {
 	poolPending       metric.Int64UpDownCounter
 	poolTimeouts      metric.Int64Counter
 	auditFailures     metric.Int64Counter
+	leasesLost        metric.Int64Counter
 }
 
 func newInstruments(m metric.Meter) (*instruments, error) {
@@ -67,6 +68,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		poolPending:       active("db.client.connection.pending_requests", "{request}", "Requests waiting for a connection."),
 		poolTimeouts:      counter("db.client.connection.timeouts", "{timeout}", "Requests that gave up waiting for a connection."),
 		auditFailures:     counter("fob.audit.write.failures", "{failure}", "Entries that could not be written to the audit log."),
+		leasesLost:        counter("fob.lease.lost", "{lease}", "Work whose lease ended before it did."),
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("create the instruments: %w", err)
@@ -168,6 +170,40 @@ func (t *Telemetry) WatchBackup(last func(context.Context) (time.Time, error)) e
 	return nil
 }
 
+// LeaseLost counts work of that kind, a word from the code, that its server could
+// not save because the lease was over.
+func (t *Telemetry) LeaseLost(ctx context.Context, work string) {
+	t.instruments.leasesLost.Add(context.WithoutCancel(ctx), 1, metric.WithAttributes(attribute.String("fob.work", work)))
+}
+
+// WatchWork reports, at each collection, when work of each of the kinds was last
+// done, but for those that never were. While last fails nothing is reported.
+func (t *Telemetry) WatchWork(kinds []string, last func(context.Context) (map[string]time.Time, error)) error {
+	for _, work := range kinds {
+		t.instruments.leasesLost.Add(context.Background(), 0, metric.WithAttributes(attribute.String("fob.work", work))) // so that the first one shows as a rise
+	}
+	_, err := t.instruments.meter.Int64ObservableGauge("fob.scheduler.last_success", metric.WithUnit("s"),
+		metric.WithDescription("Unix time when each kind of background work was last done."),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+			defer cancel()
+			times, err := last(ctx)
+			if err != nil {
+				return nil //nolint:nilerr // the queries' own metrics show the failure
+			}
+			for _, work := range kinds {
+				if at, ok := times[work]; ok {
+					o.Observe(at.Unix(), metric.WithAttributes(attribute.String("fob.work", work)))
+				}
+			}
+			return nil
+		}))
+	if err != nil {
+		return fmt.Errorf("create the work gauge: %w", err)
+	}
+	return nil
+}
+
 // queryTimeout is how long one collection may spend on each query of its own.
 const queryTimeout = 2 * time.Second
 
@@ -178,30 +214,45 @@ type SecretCount struct {
 	Secrets             int64
 }
 
+// Secrets is what one look at the store tells about its secrets.
+type Secrets struct {
+	Counts []SecretCount
+	// Expiry is the time left until the first value or certificate expires, by
+	// environment. It is less than 0 once one has.
+	Expiry map[string]time.Duration
+}
+
 // WatchSecrets reports, at each collection, what count returns. Every server
 // reads the same rows, so these are not to be summed over servers. While count
 // fails nothing is reported.
 //
 // ponytail: each scrape reads every shape. Remember the answer for a while when
 // there are many projects or scrapers.
-func (t *Telemetry) WatchSecrets(count func(context.Context) ([]SecretCount, error)) error {
+func (t *Telemetry) WatchSecrets(count func(context.Context) (Secrets, error)) error {
 	m := t.instruments.meter
 	states, err := m.Int64ObservableGauge("fob.secret.states", metric.WithUnit("{secret}"), metric.WithDescription("Declared secrets by environment and state."))
 	if err != nil {
 		return fmt.Errorf("create the secret gauge: %w", err)
 	}
+	expiry, err := m.Float64ObservableGauge("fob.secret.expiry.min", metric.WithUnit("s"), metric.WithDescription("Time until the first secret of an environment expires."))
+	if err != nil {
+		return fmt.Errorf("create the expiry gauge: %w", err)
+	}
 	_, err = m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
 		ctx, cancel := context.WithTimeout(ctx, queryTimeout)
 		defer cancel()
-		counts, err := count(ctx)
+		secrets, err := count(ctx)
 		if err != nil {
 			return nil //nolint:nilerr // its text can name secrets, and the queries' own metrics show the failure
 		}
-		for _, c := range counts {
+		for _, c := range secrets.Counts {
 			o.ObserveInt64(states, c.Secrets, metric.WithAttributes(attribute.String("fob.environment", c.Environment), attribute.String("fob.secret.state", c.Status)))
 		}
+		for env, left := range secrets.Expiry {
+			o.ObserveFloat64(expiry, left.Seconds(), metric.WithAttributes(attribute.String("fob.environment", env)))
+		}
 		return nil
-	}, states)
+	}, states, expiry)
 	if err != nil {
 		return fmt.Errorf("register the secret gauge: %w", err)
 	}

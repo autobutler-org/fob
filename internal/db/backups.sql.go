@@ -10,30 +10,6 @@ import (
 	"time"
 )
 
-const claimBackup = `-- name: ClaimBackup :execrows
-UPDATE jobs SET leased_until = now() + interval '30 minutes'
-WHERE name = 'backup' AND ran_at <= now() - interval '1 hour' AND leased_until <= now()
-`
-
-// Gives one server half an hour for the hourly backup. A second one waits for
-// the row, and then finds the lease.
-func (q *Queries) ClaimBackup(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, claimBackup)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const postponeBackup = `-- name: PostponeBackup :exec
-UPDATE jobs SET leased_until = now() + interval '5 minutes' WHERE name = 'backup'
-`
-
-func (q *Queries) PostponeBackup(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, postponeBackup)
-	return err
-}
-
 const readLastBackup = `-- name: ReadLastBackup :one
 SELECT ran_at FROM jobs WHERE name = 'backup'
 `

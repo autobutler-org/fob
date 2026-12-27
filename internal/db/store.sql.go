@@ -428,7 +428,7 @@ func (q *Queries) ReadStore(ctx context.Context) (Store, error) {
 }
 
 const readVersion = `-- name: ReadVersion :one
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, v.version, v.state, v.kek_id, v.wrapped_key, v.fields, v.created_at, v.field_count, v.certificate_ends
 FROM store, secret_versions v
 WHERE v.project = $1 AND v.secret = $2 AND v.environment = $3
   AND CASE WHEN $4::bigint = 0 THEN v.state = 'current' ELSE v.version = $4::bigint END
@@ -476,6 +476,7 @@ func (q *Queries) ReadVersion(ctx context.Context, arg ReadVersionParams) (ReadV
 		&i.SecretVersion.Fields,
 		&i.SecretVersion.CreatedAt,
 		&i.SecretVersion.FieldCount,
+		&i.SecretVersion.CertificateEnds,
 	)
 	return i, err
 }

@@ -197,11 +197,12 @@ const otherEnvironment = "other"
 
 // countSecrets counts the secrets that are declared and not retired. An
 // environment is named only if the server config does, since anyone with
-// `shape: add` can make up another. All previews count as one.
-func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, error) {
+// `shape: add` can make up another. All previews count as one. It also finds the
+// first value or certificate of each environment to expire, but for previews.
+func (s *Server) countSecrets(ctx context.Context) (telemetry.Secrets, error) {
 	all, err := s.store.Shapes(ctx)
 	if err != nil {
-		return nil, err
+		return telemetry.Secrets{}, err
 	}
 	known := map[string]bool{}
 	for _, role := range s.roles {
@@ -211,16 +212,26 @@ func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, err
 			}
 		}
 	}
-	counts := map[string]map[shape.Status]int64{}
+	labelOf := func(env string) string {
+		switch {
+		case shape.IsPreview(env):
+			return shape.Previews
+		case known[env]:
+			return env
+		}
+		return otherEnvironment
+	}
+	counts, expiry := map[string]map[shape.Status]int64{}, map[string]time.Duration{}
 	for project, registered := range all {
+		for _, d := range registered.Deadlines(project) {
+			left, label := time.Until(d.At), labelOf(d.Environment)
+			if first, ok := expiry[label]; d.Kind != store.DeadlineRotation && (!ok || left < first) {
+				expiry[label] = left
+			}
+		}
 		envs := slices.Collect(maps.Keys(registered.Environments))
 		for _, env := range slices.AppendSeq(envs, maps.Keys(registered.Previews)) {
-			label := env
-			if shape.IsPreview(env) {
-				label = shape.Previews
-			} else if !known[env] {
-				label = otherEnvironment
-			}
+			label := labelOf(env)
 			if counts[label] == nil {
 				counts[label] = map[shape.Status]int64{}
 			}
@@ -238,5 +249,5 @@ func (s *Server) countSecrets(ctx context.Context) ([]telemetry.SecretCount, err
 			out = append(out, telemetry.SecretCount{Environment: env, Status: string(status), Secrets: byStatus[status]})
 		}
 	}
-	return out, nil
+	return telemetry.Secrets{Counts: out, Expiry: expiry}, nil
 }

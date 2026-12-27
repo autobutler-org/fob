@@ -58,6 +58,16 @@ func TestRecoveryKeysAreRequired(t *testing.T) {
 			t.Errorf("Destination = %+v, %v", to, ok)
 		}
 	}
+	cfg, err := config.Parse([]byte(valid + "alerts: {webhook: fob/alerts/main}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to, ok := cfg.Webhook(); !ok || to.String() != "fob/alerts/main" {
+		t.Errorf("Webhook = %v, %v", to, ok)
+	}
+	if to, ok := cfg.Heartbeat(); ok {
+		t.Errorf("a config with no heartbeat has %v", to)
+	}
 	if _, ok := (config.Backup{}).Destination(); ok {
 		t.Error("a config with no bucket has a destination")
 	}
@@ -97,6 +107,8 @@ func TestParse(t *testing.T) {
 		{"bucket in the endpoint", "tls:", strings.Replace(bucket, "example.com", "example.com/backups", 1) + "tls:", "without the bucket"},
 		{"bad bucket", "tls:", strings.Replace(bucket, "name: b", "name: ../b", 1) + "tls:", "name of a bucket"},
 		{"bad region", "tls:", strings.Replace(bucket, "name:", "region: A/b, name:", 1) + "tls:", "name of a region"},
+		{"a URL in place of a secret", "tls:", "alerts: {webhook: https://hooks.example.com/x}\ntls:", "alerts.webhook must name the secret"},
+		{"bad heartbeat", "tls:", "alerts: {heartbeat: fob/heartbeat}\ntls:", "alerts.heartbeat must name the secret"},
 		{"bad secret", "tls:", strings.Replace(bucket, "fob/backup/main", "fob/backup", 1) + "tls:", "PROJECT/SECRET/ENV"},
 		{"bad recovery key", "tls:", "recovery_recipients: [age1pq1]\ntls:", "recovery_recipients: number 1 is not"},
 		{"second document", "roles:", "---\nroles:", "more than one YAML document"},

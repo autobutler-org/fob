@@ -70,6 +70,32 @@ func TestBackupAndRestore(t *testing.T) {
 	expect(t, 0, "as Fob wrote it", "audit", "--verify", "--config", path)
 }
 
+func TestDoctorChecksAlerts(t *testing.T) {
+	in := install(t, "")
+	expect(t, 0, "note  nobody is told when a secret expires", "doctor", "--config", in.config)
+	expect(t, 0, "note  nobody is told when the servers stop", "doctor", "--config", in.config)
+	config, err := os.ReadFile(in.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, append(config, "\nalerts: {webhook: demo/db/prod, heartbeat: demo/db/dev}\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(in.login(t, "operators"), "FOB_PROJECT=demo")
+	fob(t, 0, env, "https://hooks.example.com/m4rker", "set", "db/prod")
+	fob(t, 0, env, "m4rker", "set", "db/dev")
+	out := transcript(t.Context(), "doctor", "--config", path)
+	for _, want := range []string{"ok    address of the webhook", "FAIL  address of the heartbeat: no address to call", "exit 1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor does not say %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "m4rker") {
+		t.Errorf("doctor prints a value:\n%s", out)
+	}
+}
+
 func TestServeNeedsRecoveryKeys(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(path, []byte("tls: {cert: /x, key: /x}\ndatabase: {url_file: /x}\nroot_keys: [/x]\n"), 0o600); err != nil {

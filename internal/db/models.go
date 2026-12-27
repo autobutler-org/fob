@@ -20,6 +20,17 @@ type Account struct {
 	CreatedAt      time.Time
 }
 
+type Alert struct {
+	Project     string
+	Secret      string
+	Environment string
+	Kind        string
+	Version     int64
+	Stage       int32
+	Pending     bool
+	SentAt      time.Time
+}
+
 type AuditEntry struct {
 	ID          int64
 	At          time.Time
@@ -63,6 +74,7 @@ type Job struct {
 	Name        string
 	RanAt       time.Time
 	LeasedUntil time.Time
+	Fence       int64
 }
 
 type LoginLimit struct {
@@ -100,16 +112,17 @@ type SecretRead struct {
 }
 
 type SecretVersion struct {
-	Project     string
-	Secret      string
-	Environment string
-	Version     int64
-	State       string
-	KekID       string
-	WrappedKey  []byte
-	Fields      []byte
-	CreatedAt   time.Time
-	FieldCount  pgtype.Int4
+	Project         string
+	Secret          string
+	Environment     string
+	Version         int64
+	State           string
+	KekID           string
+	WrappedKey      []byte
+	Fields          []byte
+	CreatedAt       time.Time
+	FieldCount      pgtype.Int4
+	CertificateEnds *time.Time
 }
 
 type Session struct {

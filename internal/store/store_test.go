@@ -336,7 +336,7 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	}
 
 	var dump strings.Builder
-	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_entries", "audit_seals", "audit_state", "schema_migrations"} {
+	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_entries", "audit_seals", "audit_state", "alerts", "schema_migrations"} {
 		rows, err := pool.Query(ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			t.Fatal(err)
@@ -353,8 +353,8 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 		}
 	}
 	var tables int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 14 {
-		t.Errorf("%d tables (%v), but this test dumps 14: add the new one", tables, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 15 {
+		t.Errorf("%d tables (%v), but this test dumps 15: add the new one", tables, err)
 	}
 	sent := r.sent.String()
 	if !strings.Contains(sent, "quark") || !strings.Contains(dump.String(), "quark") {
