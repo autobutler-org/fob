@@ -73,6 +73,12 @@ func TestCheckSchema(t *testing.T) {
 	if err := db.CheckSchema(ctx, pool); err != nil {
 		t.Errorf("newer schema: %v, want it accepted during a rollout", err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE schema_support SET oldest_server = 999`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CheckSchema(ctx, pool); !errors.Is(err, db.ErrSchemaNew) || !strings.Contains(err.Error(), "upgrade fob") {
+		t.Errorf("a schema that dropped support for this release: %v, want ErrSchemaNew naming the upgrade", err)
+	}
 	if applied, version, err := db.Migrate(ctx, pool); applied != 0 || version != 999 || err != nil {
 		t.Errorf("Migrate on a newer schema = %d, %d, %v; want nothing done", applied, version, err)
 	}

@@ -443,6 +443,15 @@ func TestServerRoleCannotChangeEntries(t *testing.T) {
 	if err := s.RecordBackup(ctx, time.Now()); err != nil {
 		t.Error(err)
 	}
+	server := store.NewServer("v1", "x")
+	if err := errors.Join(s.Beat(ctx, server), s.Beat(ctx, server), s.Forget(ctx, server)); err != nil {
+		t.Error(err)
+	}
+	exec(t, pool, `INSERT INTO schema_migrations (version) VALUES (999)`)
+	if _, err := store.Open(ctx, limited, root); err != nil {
+		t.Errorf("Open under a newer schema that supports it: %v", err)
+	}
+	exec(t, pool, `DELETE FROM schema_migrations WHERE version = 999`)
 	setUp(t, s, "dana", "hash")
 	attempt, err := s.BeginAttempt(ctx, "dana", "192.0.2.1")
 	if err != nil {

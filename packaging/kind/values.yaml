@@ -1,0 +1,15 @@
+image: {repository: localhost:15000/fob}
+service: {type: NodePort, nodePort: 30443}
+networkPolicy:
+  metrics: [{ipBlock: {cidr: 0.0.0.0/0}}]  # the Kubernetes API reads them for the test
+config:
+  development: true
+  issuers:
+    cluster: {kubernetes: in-cluster, audience: https://fob.example.com}
+  roles:
+    load-test:
+      issuer: cluster
+      claims: {sub: "system:serviceaccount:fob:default"}
+      allow:
+        - {project: load, shape: full}
+        - {project: load, env: [dev], can: write}

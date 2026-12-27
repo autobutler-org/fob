@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fob.name" . }}
+  labels: {{- include "fob.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}  # doctor counts on one more server than replicas
+  selector:
+    matchLabels:
+      {{- include "fob.selector" . | nindent 6 }}
+      app.kubernetes.io/component: server
+  template:
+    metadata:
+      labels:
+        {{- include "fob.labels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+      annotations:
+        # Servers read their config only at the start.
+        checksum/config: {{ include "fob.config" . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "fob.name" . }}
+      automountServiceAccountToken: {{ include "fob.needsToken" . }}
+      enableServiceLinks: false
+      securityContext: {{- include "fob.podSecurity" . | nindent 8 }}
+      # 10 s for the service to stop sending connections, 30 s for requests in
+      # progress, and 5 s for telemetry.
+      terminationGracePeriodSeconds: 60
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "fob.selector" . | nindent 14 }}
+              app.kubernetes.io/component: server
+          matchLabelKeys: [pod-template-hash]
+      containers:
+        - name: fob
+          image: {{ include "fob.image" . }}
+          args: [serve, --config, /etc/fob/config.yaml]
+          env:
+            - {name: GOMEMLIMIT, value: 400MiB}
+          ports:
+            - {name: api, containerPort: 8443}
+            - {name: metrics, containerPort: 9090}
+          livenessProbe:
+            httpGet: {path: /healthz, port: api, scheme: HTTPS}
+            initialDelaySeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: api, scheme: HTTPS}
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              sleep: {seconds: 10}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: {{- include "fob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            {{- include "fob.serverMounts" . | nindent 12 }}
+            - {name: tmp, mountPath: /tmp}  # an encrypted backup, until it is uploaded
+      volumes:
+        {{- include "fob.serverVolumes" . | nindent 8 }}
+        - {name: tmp, emptyDir: {}}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fob.name" . }}
+  labels: {{- include "fob.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "fob.selector" . | nindent 6 }}
+      app.kubernetes.io/component: server

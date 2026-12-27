@@ -1,0 +1,174 @@
+# Prometheus rules for Fob. docs/observability.md explains the two objectives:
+#   availability: 99.9% of operations do not fail through a fault of Fob's
+#   latency:      99% of reads, writes, checks and sessions end within 0.1 s
+# both over 30 days. Only `ok` and `fault` count. What was denied, rejected or
+# throttled is on neither side, so nobody can use up the budget or hide a fault
+# with requests that Fob is right to refuse.
+groups:
+  - name: fob-objectives
+    rules:
+      - record: fob:availability_errors:ratio_rate5m
+        expr: |
+          (sum by (job) (rate(fob_operations_total{fob_outcome="fault"}[5m])) or sum by (job) (rate(fob_operations_total{fob_outcome="ok"}[5m])) * 0)
+            / sum by (job) (rate(fob_operations_total{fob_outcome=~"ok|fault"}[5m]))
+      - record: fob:latency_errors:ratio_rate5m
+        expr: |
+          1 - sum by (job) (rate(fob_operation_duration_seconds_bucket{fob_operation=~"read|write|check|session", fob_outcome="ok", le="0.1"}[5m]))
+            / sum by (job) (rate(fob_operation_duration_seconds_count{fob_operation=~"read|write|check|session", fob_outcome="ok"}[5m]))
+      - record: fob:availability_errors:ratio_rate30m
+        expr: |
+          (sum by (job) (rate(fob_operations_total{fob_outcome="fault"}[30m])) or sum by (job) (rate(fob_operations_total{fob_outcome="ok"}[30m])) * 0)
+            / sum by (job) (rate(fob_operations_total{fob_outcome=~"ok|fault"}[30m]))
+      - record: fob:latency_errors:ratio_rate30m
+        expr: |
+          1 - sum by (job) (rate(fob_operation_duration_seconds_bucket{fob_operation=~"read|write|check|session", fob_outcome="ok", le="0.1"}[30m]))
+            / sum by (job) (rate(fob_operation_duration_seconds_count{fob_operation=~"read|write|check|session", fob_outcome="ok"}[30m]))
+      - record: fob:availability_errors:ratio_rate1h
+        expr: |
+          (sum by (job) (rate(fob_operations_total{fob_outcome="fault"}[1h])) or sum by (job) (rate(fob_operations_total{fob_outcome="ok"}[1h])) * 0)
+            / sum by (job) (rate(fob_operations_total{fob_outcome=~"ok|fault"}[1h]))
+      - record: fob:latency_errors:ratio_rate1h
+        expr: |
+          1 - sum by (job) (rate(fob_operation_duration_seconds_bucket{fob_operation=~"read|write|check|session", fob_outcome="ok", le="0.1"}[1h]))
+            / sum by (job) (rate(fob_operation_duration_seconds_count{fob_operation=~"read|write|check|session", fob_outcome="ok"}[1h]))
+      - record: fob:availability_errors:ratio_rate6h
+        expr: |
+          (sum by (job) (rate(fob_operations_total{fob_outcome="fault"}[6h])) or sum by (job) (rate(fob_operations_total{fob_outcome="ok"}[6h])) * 0)
+            / sum by (job) (rate(fob_operations_total{fob_outcome=~"ok|fault"}[6h]))
+      - record: fob:latency_errors:ratio_rate6h
+        expr: |
+          1 - sum by (job) (rate(fob_operation_duration_seconds_bucket{fob_operation=~"read|write|check|session", fob_outcome="ok", le="0.1"}[6h]))
+            / sum by (job) (rate(fob_operation_duration_seconds_count{fob_operation=~"read|write|check|session", fob_outcome="ok"}[6h]))
+      - record: fob:availability_errors:ratio_rate3d
+        expr: |
+          (sum by (job) (rate(fob_operations_total{fob_outcome="fault"}[3d])) or sum by (job) (rate(fob_operations_total{fob_outcome="ok"}[3d])) * 0)
+            / sum by (job) (rate(fob_operations_total{fob_outcome=~"ok|fault"}[3d]))
+      - record: fob:latency_errors:ratio_rate3d
+        expr: |
+          1 - sum by (job) (rate(fob_operation_duration_seconds_bucket{fob_operation=~"read|write|check|session", fob_outcome="ok", le="0.1"}[3d]))
+            / sum by (job) (rate(fob_operation_duration_seconds_count{fob_operation=~"read|write|check|session", fob_outcome="ok"}[3d]))
+
+  - name: fob-burn-rate
+    rules:
+      - alert: FobAvailabilityBurnsFast
+        expr: |
+          (fob:availability_errors:ratio_rate1h > 14.4 * 0.001 and fob:availability_errors:ratio_rate5m > 14.4 * 0.001)
+          or
+          (fob:availability_errors:ratio_rate6h > 6 * 0.001 and fob:availability_errors:ratio_rate30m > 6 * 0.001)
+        labels: {severity: page}
+        annotations:
+          summary: Fob fails too many requests
+          description: "At this rate a month of the budget is gone within five days. See error_type in the logs and fob_operations_total by error_type. Run fob doctor --config on a server."
+      - alert: FobAvailabilityBurnsSlowly
+        expr: |
+          (fob:availability_errors:ratio_rate3d > 1 * 0.001 and fob:availability_errors:ratio_rate6h > 1 * 0.001)
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob fails too many requests
+          description: "At this rate the budget does not last the month. See error_type in the logs and fob_operations_total by error_type. Run fob doctor --config on a server."
+      - alert: FobLatencyBurnsFast
+        expr: |
+          (fob:latency_errors:ratio_rate1h > 14.4 * 0.01 and fob:latency_errors:ratio_rate5m > 14.4 * 0.01)
+          or
+          (fob:latency_errors:ratio_rate6h > 6 * 0.01 and fob:latency_errors:ratio_rate30m > 6 * 0.01)
+        labels: {severity: page}
+        annotations:
+          summary: Fob is slow
+          description: "At this rate a month of the budget is gone within five days. Look at db_client_operation_duration_seconds and db_client_connection_wait_time_seconds."
+      - alert: FobLatencyBurnsSlowly
+        expr: |
+          (fob:latency_errors:ratio_rate3d > 1 * 0.01 and fob:latency_errors:ratio_rate6h > 1 * 0.01)
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob is slow
+          description: "At this rate the budget does not last the month. Look at db_client_operation_duration_seconds and db_client_connection_wait_time_seconds."
+
+  - name: fob-state
+    rules:
+      - alert: FobUnreachable
+        expr: |
+          probe_success{job="fob-probe"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: Fob does not answer from outside
+          description: "/v1/fob/health failed for two minutes. A dead server reports nothing by itself. Look at the servers and at Postgres."
+      - alert: FobNotProbed
+        expr: |
+          absent(probe_success{job="fob-probe"})
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: Nothing probes Fob from outside
+          description: "The blackbox exporter or its scrape job is gone, so nobody would notice that Fob is down."
+      - alert: FobCertificateExpires
+        expr: |
+          probe_ssl_earliest_cert_expiry{job="fob-probe"} - time() < 14 * 86400
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob's certificate expires within 14 days
+          description: "Renew it. The servers read the new files without a restart."
+      - alert: FobBackupOld
+        expr: |
+          time() - max by (job) (fob_backup_last_success_seconds) > 2 * 3600
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: The last backup of Fob is more than two hours old
+          description: "Look for \"the backup failed\" and its error_type in the logs."
+      - alert: FobBackupMissing
+        expr: |
+          sum by (job) (fob_ready_ratio) unless sum by (job) (fob_backup_last_success_seconds)
+        for: 2h
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob has never made a backup
+          description: "Set backup.bucket, or look for \"the backup failed\" in the logs. Remove this rule for a server with no real secrets."
+      - alert: FobAuditWriteFails
+        expr: |
+          sum by (job) (increase(fob_audit_write_failures_total[5m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: Fob cannot write its audit log
+          description: "Requests get an error until it can. Check the free space of the database."
+      - alert: FobAuditUnsealed
+        expr: |
+          max by (job) (fob_audit_unsealed_age_seconds) > 60
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: No server seals Fob's audit log
+          description: "Look for errors about the audit log in the logs."
+      - alert: FobServersDiffer
+        expr: |
+          max by (job) (fob_replica_configs) > 1
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob's servers have different configs
+          description: "A rollout did not finish. Run fob doctor --config, and restart the servers that are behind."
+      - alert: FobPoolFull
+        expr: |
+          sum by (job) (db_client_connection_pending_requests) > 0
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob's requests wait for a database connection
+          description: "Look for slow queries, then raise database.pool if fob doctor --config says that Postgres has room."
+      - alert: FobSecretExpires
+        expr: |
+          min by (job, fob_environment) (fob_secret_expiry_min_seconds) < 3 * 86400
+        labels: {severity: ticket}
+        annotations:
+          summary: A secret in {{ $labels.fob_environment }} expires within three days, or has
+          description: "fob status shows which one. Fob's own messages name it too, if alerts.webhook is set."
+      - alert: FobWorkOverdue
+        expr: |
+          time() - max by (job, fob_work) (fob_scheduler_last_success_seconds{fob_work=~"alerts|expire-previews|seal-audit"}) > 900
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "No server has done this work for a quarter of an hour: {{ $labels.fob_work }}"
+          description: "Look for \"background work failed\" with that word as work in the logs."

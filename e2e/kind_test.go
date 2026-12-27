@@ -1,7 +1,7 @@
 // Package e2e tests Fob against the software that it says it works with: the
 // External Secrets operator in a kind cluster, and systemd, which runs in the
 // cluster's node. It holds tests only, and they skip unless FOB_TEST_KIND is set:
-// use `make test/kind`.
+// use `make test/deploy`.
 package e2e
 
 import (
@@ -145,7 +145,7 @@ func (c cluster) deployRendered() {
 
 func newCluster(t *testing.T) cluster {
 	if os.Getenv("FOB_TEST_KIND") == "" {
-		t.Skip("needs Docker, helm and kubectl: run `make test/kind`")
+		t.Skip("needs Docker, helm and kubectl: run `make test/deploy`")
 	}
 	for _, tool := range []string{"docker", "helm", "kubectl"} {
 		if _, err := exec.LookPath(tool); err != nil {

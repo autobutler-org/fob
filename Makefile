@@ -85,6 +85,43 @@ build/all: ## Build a static binary for every release target into ./build
 			$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "./build/fob-$${target%/*}-$${target#*/}" $(MAIN)
 	done
 
+IMAGE ?= fob:$(VERSION)
+ARCH ?= $(shell $(GO) env GOARCH)
+
+.PHONY: build/image
+build/image: ## Build the container image for one architecture (IMAGE=name ARCH=arm64)
+	mkdir -p ./build
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o "./build/fob-linux-$(ARCH)" $(MAIN)
+	docker build --quiet --platform "linux/$(ARCH)" --tag "$(IMAGE)" . >/dev/null
+	echo "Built $(IMAGE)."
+
+RELEASE_DIR ?= $(CURDIR)/build/release
+
+.PHONY: release/files
+release/files: ## Write the files of a release into ./build/release, with their checksums
+	rm -rf '$(RELEASE_DIR)'
+	mkdir -p '$(RELEASE_DIR)'
+	$(MAKE) build/all RELEASE_TARGETS='$(RELEASE_TARGETS)' VERSION='$(VERSION)'
+	for target in $(RELEASE_TARGETS); do
+		cp "./build/fob-$${target%/*}-$${target#*/}" '$(RELEASE_DIR)/'
+	done
+	tar -czf '$(RELEASE_DIR)/fob-packaging.tar.gz' packaging/systemd/*.service packaging/monitoring
+	cd '$(RELEASE_DIR)'
+	openssl dgst -sha256 -r * | sed 's/ \*/  /' > ../SHA256SUMS.new
+	mv ../SHA256SUMS.new SHA256SUMS
+
+.PHONY: release/chart
+release/chart: ## Package the chart into ./build for a version and the digest of its image (VERSION=v0.1.0 DIGEST=sha256:...)
+	if [[ ! "$(DIGEST)" =~ ^sha256:[0-9a-f]{64}$$ ]]; then
+		echo "Usage: make release/chart VERSION=v0.1.0 DIGEST=sha256:<the image's digest>"
+		exit 2
+	fi
+	rm -rf ./build/chart
+	mkdir -p ./build
+	cp -R charts/fob ./build/chart
+	sed 's/^  digest: .*/  digest: $(DIGEST)/' charts/fob/values.yaml > ./build/chart/values.yaml
+	helm package ./build/chart --version "$(patsubst v%,%,$(VERSION))" --app-version "$(VERSION)" --destination ./build
+
 .PHONY: clean
 clean: ## Remove build output
 	rm -rf ./build
@@ -149,14 +186,41 @@ test/restore: ## Back up and restore with each recovery key where there is no ne
 	docker exec --workdir /fob/internal/backup --env FOB_AGE=/fob/age \
 		--env FOB_DATABASE_URL='postgres://fob:fob@127.0.0.1:5432/fob?sslmode=disable' "$$box" /fob/backup.test -test.v
 
+.PHONY: test/kind
+test/kind: ## Install the chart in kind, then scale, kill pods and upgrade under load (needs Docker, kind, helm, kubectl)
+	MAKE='$(MAKE)' ./packaging/kind/test.sh
+
+.PHONY: test/systemd
+test/systemd: ## Follow the Linux guides in virtual machines, with a TPM2 and without (needs qemu and swtpm)
+	MAKE='$(MAKE)' ./packaging/systemd/test.sh
+
+PROMTOOL := docker run --rm --volume '$(CURDIR)/packaging/monitoring:/rules:ro' --workdir /rules --entrypoint promtool prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+
+.PHONY: test/rules
+test/rules: ## Test the alert rules with promtool (needs Docker)
+	if ! docker info >/dev/null 2>&1; then
+		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make test/rules\` again."
+		exit 1
+	fi
+	$(PROMTOOL) check config prometheus.yaml
+	$(PROMTOOL) test rules rules_test.yaml
+
+.PHONY: test/action
+test/action: ## Test the script of the GitHub Action, with a release made here in place of a real one
+	./packaging/action/test.sh
+
+.PHONY: test/chart
+test/chart: ## Check what the chart renders (needs helm)
+	MAKE='$(MAKE)' ./packaging/chart/test.sh
+
 .PHONY: test/backup-fixture
 test/backup-fixture: ## Write a backup of the current schema version for later releases to restore; run it after adding a migration
 	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' UPDATE_BACKUP_FIXTURE=1 $(GO) test -count=1 -run TestRestoreOfEarlierReleases ./internal/backup
 
-.PHONY: test/kind
-test/kind: ## Test External Secrets and systemd in a kind cluster of its own (needs Docker, helm, kubectl and network)
+.PHONY: test/deploy
+test/deploy: ## Test External Secrets and systemd in a kind cluster of its own (needs Docker, helm, kubectl and network)
 	if ! docker info >/dev/null 2>&1; then
-		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make test/kind\` again."
+		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make test/deploy\` again."
 		exit 1
 	fi
 	FOB_TEST_KIND=1 $(GO) test -count=1 -timeout 20m -v ./e2e

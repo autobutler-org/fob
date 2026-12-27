@@ -2,6 +2,9 @@
 
 A server keeps nothing. Run as many as you like on one Postgres (17 or newer) with the same config and root key.
 
+[linux.md](linux.md) sets one up as a systemd service, [digitalocean.md](digitalocean.md) in Kubernetes, and
+[from-nothing.md](from-nothing.md) brings one back from a backup. This page is the reference. In short:
+
 ```sh
 export FOB_DATABASE_URL="$(cat /run/fob/database-url)"
 fob migrate
@@ -51,6 +54,12 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 Each server opens up to four more connections than `pool`: one for sealing [the audit log](audit.md) and three for the other
 work in the background, so that requests never wait for either.
 
+So Postgres has to allow (servers + 1) × (`pool` + 4) connections: a rollout has one more server for a while. `fob doctor
+--config` compares this with the limits of Postgres, less what others use.
+
+`fob doctor --config` also checks what the servers that run now have in common, the certificate, the keys, each issuer,
+the clock and the age of the last backup, and says how to fix what it finds.
+
 ## The servers' database role
 
 Give the servers a Postgres role of their own, which cannot change what the audit log says. The role that migrates owns
@@ -72,6 +81,10 @@ doctor --config` prints a note while the servers can still change the log.
 2. `fob keys init --root-key-file /run/fob/root.key`. It makes the keys that the new release adds, and otherwise does
    nothing. **A server from before the audit log needs this**: the new one does not start without the log's key.
 3. Restart the servers one at a time. What the old ones do until then is not in the audit log.
+
+Skip no step: a server does not start on a schema that is older than it needs, and says to run `fob migrate`. It starts on
+a newer one, so that servers of the previous release can restart during an upgrade, until a later release removes something
+that it uses. Then it says to upgrade `fob`.
 
 After step 2, do not run `fob keys reroot` from the older release: it leaves out the keys it does not know, and the servers
 could not open the store. If that happened, run it again to go back to the old root key.
@@ -178,13 +191,16 @@ A project stands for these roles. `fob doctor --roles` prints them in full.
 | `quark/pull-request` | A `pull_request` job | `check` in every environment the project maps |
 | `quark/workload/prod` | The service account in a namespace mapped to `prod` | `read` in `prod` |
 
-A job logs in and then uses Fob as a person does:
+A job logs in and then uses Fob as a person does. The action installs the release you name, after checking that it was
+built from this repository:
 
 ```yaml
 permissions: {id-token: write}
 environment: production
 env: {FOB_SERVER: https://fob.example.com}
 steps:
+  - uses: autobutler-org/fob@v0.1.0                    # better: the commit of the release
+    with: {version: v0.1.0}
   - run: fob login --role quark/deploy/prod
   - run: fob run --env prod -- make deploy
 ```
@@ -227,7 +243,7 @@ spec:
             audiences: [https://fob.example.com]       # the issuer's audience
 ```
 
-The operator logs in, reads, and ends its session again each time. `make test/kind` tests this with version 3.0.0.
+The operator logs in, reads, and ends its session again each time. `make test/deploy` tests this with version 3.0.0.
 
 ### Roles of your own
 
@@ -346,6 +362,6 @@ in Postgres for a limited time, and if it dies another does the work when that t
 longer than that can save nothing afterwards.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
-seconds.
+seconds. When a connection is refused or lost it tries again for 6 seconds, but not a request that could then happen twice.
 
 At SIGTERM the server finishes the requests in progress, for up to 30 seconds.

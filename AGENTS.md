@@ -40,11 +40,15 @@ internal/db/dbtest/ a Postgres schema per test, and pools that stand in for serv
 internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, the audit log and its seals,
                     previews, last reads, pruning, comparing values, leases on background work, and changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
+charts/fob/         the Helm chart; Dockerfile is its image, and release.yml puts the image's digest into it
+packaging/          systemd/ (the units), monitoring/ (dashboard, rules, probe), action/ (the script of action.yml), and their
+                    tests; kind/ and chart/ test the chart
+action.yml          the GitHub Action that installs a pinned release
 compose.yaml        the development Postgres, on loopback
-e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/kind
-docs/               manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); server.md (config, roles, API); observability.md (every
+e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/deploy
+docs/               manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
-.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-kind, make check, govulncheck), pr-title.yml (title and
+.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-deploy, make check, govulncheck, packaging, kind, systemd), release.yml (on a tag: binaries, image, chart and their attestations), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
 ```
 
@@ -82,7 +86,8 @@ call to another service. A new kind goes into `store.WorkKinds`, a migration, an
 goes by.
 
 Migrations are forward only. A server of the previous release may still be running when one is applied, so a migration
-must not break it: add first, remove in a later release.
+must not break it: add first, remove in a later release. One that removes something also sets
+`schema_support.oldest_server` to the first version that does without, so that older servers refuse to start.
 
 A new table goes into `backedUp` or `leftOut` in `internal/db/dump.go`. After adding a migration, run
 `make test/backup-fixture` and commit the file: later releases must be able to restore it.
@@ -126,6 +131,9 @@ the standard `testing` package only.
 are installed run.
 
 `make test/restore` restores a backup in a container without a network.
+
+`make test/kind` installs the chart in kind and upgrades it under load. `make test/systemd` follows the Linux guides in
+virtual machines. `make test/chart`, `make test/action` and `make test/rules` are quick. Run what covers your change.
 
 Database tests skip without Postgres. Run `make serve/postgres`, then `make test/db`. Test anything that touches shared
 rows with two stores on one database.

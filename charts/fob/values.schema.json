@@ -1,0 +1,55 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "pattern": "^(sha256:[0-9a-f]{64})?$"}
+      }
+    },
+    "replicas": {"type": "integer", "minimum": 1},
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tls": {"type": "string", "minLength": 1},
+        "rootKey": {"type": "string", "minLength": 1},
+        "database": {"type": "string", "minLength": 1},
+        "ownerDatabase": {"type": "string", "minLength": 1}
+      }
+    },
+    "rootKeys": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"}},
+    "serverRole": {"type": "string"},
+    "config": {"type": "object"},
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["ClusterIP", "NodePort", "LoadBalancer"]},
+        "port": {"type": "integer"},
+        "nodePort": {"type": ["integer", "null"]},
+        "annotations": {"type": "object"},
+        "loadBalancerSourceRanges": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "clients": {"type": "array", "items": {"type": "object"}},
+        "metrics": {"type": "array", "items": {"type": "object"}},
+        "egressPorts": {"type": "array", "items": {"type": "integer"}}
+      }
+    },
+    "resources": {"type": "object"},
+    "imagePullSecrets": {"type": "array"},
+    "nodeSelector": {"type": "object"},
+    "tolerations": {"type": "array"}
+  }
+}

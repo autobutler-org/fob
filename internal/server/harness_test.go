@@ -144,7 +144,7 @@ func (s *site) start(t *testing.T) *running {
 		s.hashes.Add(1)
 		tel.HashWait(ctx, wait, ok)
 	})
-	go func() { done <- run(ctx, s.cfg, tel, hasher, s.issuers, func(a net.Addr) { ready <- a }) }()
+	go func() { done <- run(ctx, s.cfg, "test", tel, hasher, s.issuers, func(a net.Addr) { ready <- a }) }()
 	stop := sync.OnceValue(func() error { cancel(); return <-done })
 	select {
 	case a := <-ready:

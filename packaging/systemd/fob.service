@@ -1,0 +1,54 @@
+[Unit]
+Description=Fob, a secret store
+Documentation=https://github.com/autobutler-org/fob/blob/main/docs/linux.md
+Wants=network-online.target
+After=network-online.target postgresql.service
+# Postgres may take longer to come back than Fob.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/fob serve --config /etc/fob/config.yaml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=45
+
+# systemd decrypts these, with the machine's TPM if they were encrypted with it,
+# into memory that only this service can read. They are read again at a restart.
+LoadCredentialEncrypted=root.key:/etc/fob/credentials/root.key
+LoadCredentialEncrypted=database-url:/etc/fob/credentials/database-url
+LoadCredentialEncrypted=tls.key:/etc/fob/credentials/tls.key
+LoadCredential=tls.crt:/etc/fob/tls.crt
+
+# A user that exists only while this runs, and owns no files.
+DynamicUser=yes
+UMask=0077
+# No secret in a core dump or in swap.
+LimitCORE=0
+MemorySwapMax=0
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

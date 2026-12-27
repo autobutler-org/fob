@@ -1,0 +1,63 @@
+# Runs before anything else is installed or changed, so servers never meet a
+# schema that is too old for them. Those of the previous release go on running.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fob.name" . }}-migrate
+  labels: {{- include "fob.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "fob.labels" . | nindent 8 }}
+        app.kubernetes.io/component: migrate
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: {{- include "fob.podSecurity" . | nindent 8 }}
+      initContainers:
+        - name: migrate
+          image: {{ include "fob.image" . }}
+          args:
+            - migrate
+            {{- with .Values.serverRole }}
+            - --server-role
+            - {{ . | quote }}
+            {{- end }}
+          env: &env
+            - name: FOB_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.secrets.ownerDatabase }}, key: url}
+          securityContext: {{- include "fob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: database, mountPath: /run/fob/database, readOnly: true}
+      containers:
+        # Creates the store the first time, and later the keys that a release adds.
+        - name: keys
+          image: {{ include "fob.image" . }}
+          args: [keys, init, --root-key-group-readable, --root-key-file, /run/fob/root-key/{{ first .Values.rootKeys }}]
+          env: *env
+          securityContext: {{- include "fob.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: database, mountPath: /run/fob/database, readOnly: true}
+            - {name: root-key, mountPath: /run/fob/root-key, readOnly: true}
+      volumes:
+        - name: database
+          secret: {secretName: {{ .Values.secrets.ownerDatabase }}, defaultMode: 0440}
+        - name: root-key
+          secret: {secretName: {{ .Values.secrets.rootKey }}, defaultMode: 0440}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
