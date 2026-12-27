@@ -378,6 +378,7 @@ func TestCanaries(t *testing.T) {
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
 	site.cfg.Rotators = map[string]rotate.Settings{"canary-project/canary-secret/dev": {With: rotate.KindRandom, Alphabet: "canry-lphbet"}}
+	cloud := site.withSpaces(t)
 	stored := site.withBackups(t, "canary-bucket", "canary-access-key", "canary-secret-key")
 	called := site.withAlerts(t, "canary-callee-path")
 	s := site.start(t)
@@ -412,6 +413,7 @@ func TestCanaries(t *testing.T) {
 		"canary-value", "canary-field", "canary-unknown", "canary-url", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
 		"canry-lphbet", "canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
+		"canary-cloud", "canary-spaces", "canary-token", "canary-api-token", "canary-old-key", "canary-old-half", "canary-new-key-", "canary-new-secret-", "canary-grant-bucket", "canaryregion",
 		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
 		"canary-callee-path", "canary-callee-answer", "canary-hook-owner", called.URL, "calls/hook", "calls/beat",
 	}
@@ -587,6 +589,40 @@ func TestCanaries(t *testing.T) {
 	if got := send(showRoute, token, ""); !strings.Contains(got.body, `"state":"done"`) {
 		t.Errorf("the rotation = %s\n%s", got.body, backgroundLog)
 	}
+	// Access keys of DigitalOcean. Every request to it fails once in each way first.
+	const cloudKey = "/v1/fob/rotations/canary-cloud/canary-spaces/dev"
+	left := map[string][]int{http.MethodPost: {500, 403, -1}, http.MethodGet: {429, -1}, http.MethodHead: {-1}, http.MethodDelete: {503, -1}}
+	cloud.Before = func(req *http.Request) (status int) {
+		if some := left[req.Method]; len(some) > 0 {
+			status, left[req.Method] = some[0], some[1:]
+		}
+		return status
+	}
+	s.want(t, 200, "POST", cloudKey, token, "")
+	for range 12 {
+		turn()
+	}
+	if got := s.want(t, 200, "GET", cloudKey, token, ""); !strings.Contains(got.body, `"state":"done"`) || !slices.Equal(cloud.Deleted(), []string{"canary-old-key"}) {
+		t.Errorf("the rotation of an access key = %s, and %q was deleted\n%s", got.body, cloud.Deleted(), backgroundLog)
+	}
+	for method, some := range left {
+		if len(some) > 0 {
+			t.Errorf("%s was not made to fail", method)
+		}
+	}
+	if log := backgroundLog.String(); !strings.Contains(log, `"error_type":"rotator_token"`) || !strings.Contains(log, `"error_type":"rotator"`) {
+		t.Errorf("the log does not say why the rotation failed:\n%s", log)
+	}
+	digitalOcean := scrape(t, background.telemetry.Metrics())
+	for _, want := range []string{
+		`fob_rotation_runs_total\{.*fob_rotation_result="done".*fob_rotator="digitalocean".*\} 1`,
+		`fob_provider_request_duration_seconds_count\{.*fob_outcome="ok".*fob_provider="digitalocean".*\}`,
+		`fob_provider_request_duration_seconds_count\{.*fob_outcome="fault".*fob_provider="digitalocean".*\}`,
+	} {
+		if !regexp.MustCompile(want).MatchString(digitalOcean) {
+			t.Errorf("/metrics has no %s", want)
+		}
+	}
 	// Environments, a rename, a prune, and a value that two environments share.
 	const createRoute, pruneRoute = "POST /v1/fob/projects/{project}/environments", "POST /v1/fob/projects/{project}/shape/prune"
 	expect(200, write, token, good)
@@ -688,7 +724,7 @@ func TestCanaries(t *testing.T) {
 		t.Error("fob.audit.write.failures was not counted")
 	}
 	log, audit := s.log.split()
-	places := map[string]string{"the JSON log": log, "an error answer": failures.String(), "the JSON log of a failed backup": failing.log.String(), "the JSON log of the calls": backgroundLog.String()}
+	places := map[string]string{"the JSON log": log, "an error answer": failures.String(), "the JSON log of a failed backup": failing.log.String(), "the JSON log of the calls": backgroundLog.String(), "/metrics": digitalOcean}
 	for path, raw := range c.raw {
 		places["the export to "+path] = string(raw)
 	}
@@ -708,6 +744,7 @@ func TestCanaries(t *testing.T) {
 
 	// The audit log says who did what to which secret, and nothing else.
 	names := []string{
+		"canary-cloud", "canary-spaces",
 		"canary-repository", "canary-run", "canary-renamed", "preview-canary", "canary-secret", "canary-project", "canary-adder", "canary-identity", "canary-role", "canary-user", "canary-login", "canary-path",
 		"demo-web1", w.web1.ID,
 	}

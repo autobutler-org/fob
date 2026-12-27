@@ -90,7 +90,7 @@ func answerFor(ctx context.Context, err error) answer {
 		{store.ErrRotationPaused, answer{http.StatusConflict, rejected, "", "rotation is paused since a restore: whoever runs the server ends that with `fob rotate --resume`", 0}},
 		{store.ErrRotationChanged, answer{http.StatusConflict, rejected, "", "the rotation went on in the meantime: look at `fob rotate --status`, then try again", 0}},
 		{rotate.ErrNoRotator, answer{http.StatusUnprocessableEntity, rejected, "", "the servers do not rotate this secret: whoever keeps the server config can name a rotator for it under rotators, or write a new value with `fob set`", 0}},
-		{rotate.ErrUnsuitable, answer{http.StatusUnprocessableEntity, rejected, "", "the random rotator needs a secret with one field, of type string: change the server config or fob.yaml", 0}},
+		{rotate.ErrUnsuitable, answer{http.StatusUnprocessableEntity, rejected, "", "the rotator does not fit the fields of this secret: random needs one of type string, and digitalocean-spaces needs access_key_id and secret_access_key and no other, both of type string. Change the server config or fob.yaml", 0}},
 		{errBadShape, answer{http.StatusBadRequest, rejected, "", "the server does not accept this shape: check fob.yaml, and that the server is not older than this fob", 0}},
 		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route", 0}},
 		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry", 0}},

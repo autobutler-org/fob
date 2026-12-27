@@ -72,8 +72,8 @@ func TestSign(t *testing.T) {
 	}
 	req.Header.Set("Date", "Fri, 24 May 2013 00:00:00 GMT")
 	req.Header.Set("X-Amz-Storage-Class", "REDUCED_REDUNDANCY")
-	login := credentials{redact.New([]byte("AKIAIOSFODNN7EXAMPLE")), redact.New([]byte("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))}
-	sign(req, login, "us-east-1", "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072", time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
+	login := Credentials{redact.New([]byte("AKIAIOSFODNN7EXAMPLE")), redact.New([]byte("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"))}
+	Sign(req, login, "us-east-1", "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072", time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC))
 	const want = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class,Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
 	if got := req.Header.Get("Authorization"); got != want {
 		t.Errorf("Authorization =\n%s, want\n%s", got, want)

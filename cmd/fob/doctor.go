@@ -20,6 +20,7 @@ import (
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/server"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
@@ -290,6 +291,9 @@ func checkRotators(ctx context.Context, cfg config.Config, st *store.Store, repo
 			note("rotators names " + name + ", and no fob.yaml declares that secret now: correct the name, or remove it")
 		} else if declared.Rotate == "" {
 			note(name + " has a rotator and no interval, so nothing makes it due: set rotate in fob.yaml")
+		}
+		if s := cfg.Rotators[name]; s.Token != "" {
+			report("token of the rotator of "+name, rotate.CheckToken(ctx, st, s))
 		}
 	}
 }

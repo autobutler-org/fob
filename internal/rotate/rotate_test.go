@@ -21,7 +21,7 @@ func TestSettings(t *testing.T) {
 		{Settings{With: "external"}, ""},
 		{Settings{With: "external", Grace: "1d"}, "external takes no other settings"},
 		{Settings{}, "is not a rotator"},
-		{Settings{With: "webhook"}, "use random or external"},
+		{Settings{With: "webhook"}, "use one of random, external, digitalocean-spaces"},
 		{Settings{With: "random", Grace: "soon"}, "grace"},
 		{Settings{With: "random", Length: 21}, "128 random bits"},
 		{Settings{With: "random", Length: -1}, "128 random bits"},
@@ -29,12 +29,27 @@ func TestSettings(t *testing.T) {
 		{Settings{With: "random", Alphabet: "a"}, "128 random bits"},
 		{Settings{With: "random", Alphabet: "aab"}, "alphabet"},
 		{Settings{With: "random", Alphabet: "abc é"}, "alphabet"},
+		{Settings{With: "random", Token: "fob/token/main"}, "random takes only"},
+		{Settings{With: "external", Buckets: map[string]string{"a-bucket": "read"}}, "external takes no other settings"},
+		{spacesSettings(nil), ""},
+		{spacesSettings(func(s *Settings) { s.Buckets["other"] = "read" }), ""},
+		{spacesSettings(func(s *Settings) { s.Buckets, s.FullAccess = nil, true }), ""},
+		{spacesSettings(func(s *Settings) { s.Grace = "soon" }), "grace"},
+		{spacesSettings(func(s *Settings) { s.Token = "dop_v1_x" }), "token"},
+		{spacesSettings(func(s *Settings) { s.Region = "nyc3.example.com/" }), "region"},
+		{spacesSettings(func(s *Settings) { s.Region = "" }), "region"},
+		{spacesSettings(func(s *Settings) { s.Buckets = nil }), "full_access"},
+		{spacesSettings(func(s *Settings) { s.FullAccess = true }), "not both"},
+		{spacesSettings(func(s *Settings) { s.Buckets["a-bucket"] = "fullaccess" }), "read or readwrite"},
+		{spacesSettings(func(s *Settings) { s.Buckets["a-bucket"] = "" }), "read or readwrite"},
+		{spacesSettings(func(s *Settings) { s.Buckets["../account"] = "read" }), "name of a bucket"},
+		{spacesSettings(func(s *Settings) { s.Length = 30 }), "digitalocean-spaces takes only"},
 	} {
 		got, err := c.settings.Complete()
 		if c.mistake == "" && err != nil || c.mistake != "" && (err == nil || !strings.Contains(err.Error(), c.mistake)) {
 			t.Errorf("%+v: %v, want %q", c.settings, err, c.mistake)
 		}
-		if err == nil && got.Automatic() && (got.Grace == "" || got.Length == 0 || got.Alphabet == "") {
+		if err == nil && got.Automatic() && (got.Grace == "" || got.With == KindRandom && (got.Length == 0 || got.Alphabet == "")) {
 			t.Errorf("%+v is not complete", got)
 		}
 	}
@@ -108,7 +123,7 @@ func TestRandomRotation(t *testing.T) {
 	}
 	c := &credential{site, at("key"), &provider{}, settings}
 	a := c.server("a", nil)
-	a.Secrets, a.Rotators = secrets, Rotators()
+	a.Secrets, a.Rotators = secrets, Rotators(a.Store, nil, nil)
 	site.exec(`UPDATE secret_versions SET created_at = now() - interval '2 days' WHERE secret = 'mine'`)
 	c.finish(a)
 	v, err := site.Get(ctx, at("key"))

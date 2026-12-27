@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ type provider struct {
 	// ended records each credential that a call took away, and by which server.
 	ended []string
 	// settings are those that calls came with.
-	settings map[Settings]bool
+	settings []Settings
 }
 
 // seen is a provider as one server calls it. step is called inside each call,
@@ -51,10 +52,9 @@ func (s seen) effect(j Job, f func() error) error {
 	defer s.step()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.settings == nil {
-		s.settings = map[Settings]bool{}
+	if !slices.ContainsFunc(s.settings, func(seen Settings) bool { return reflect.DeepEqual(seen, j.Settings) }) {
+		s.settings = append(s.settings, j.Settings)
 	}
-	s.settings[j.Settings] = true
 	if s.down {
 		return errProvider
 	}
@@ -241,7 +241,7 @@ func (s *server) tick() (err error) {
 // ends the lease of whoever has one.
 func (c *credential) later() {
 	c.t.Helper()
-	c.exec(`UPDATE jobs SET leased_until = now() WHERE name = 'rotate'`)
+	c.exec(`UPDATE jobs SET leased_until = 'epoch' WHERE name = 'rotate'`)
 	c.exec(`UPDATE rotations SET next_at = now(), drain_until = now(), failing_since = failing_since - interval '25 hours' WHERE project = $1`, c.Project)
 	c.exec(`UPDATE jobs SET ran_at = now() WHERE name = 'backup'`)
 }
@@ -472,7 +472,7 @@ func TestSettingsOfTheBeginning(t *testing.T) {
 	}
 	c.finish(none, b)
 	c.assertOne("after the config changed", store.RotationDone)
-	if len(c.provider.settings) != 1 || !c.provider.settings[first] {
+	if len(c.provider.settings) != 1 || !reflect.DeepEqual(c.provider.settings[0], first) {
 		t.Errorf("the provider saw the settings %+v", c.provider.settings)
 	}
 }

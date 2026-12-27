@@ -5,12 +5,14 @@
 ```yaml
 rotators:
   quark/session-key/prod: {with: random, grace: 24h}
+  quark/uploads/prod: {with: digitalocean-spaces, token: fob/digitalocean/main, region: nyc3, buckets: {example-uploads: readwrite}}
   quark/payments/prod: {with: external}
 ```
 
 | `with` | Who replaces the value |
 | --- | --- |
 | `random` | The servers write a new random value. For keys that only your own services check, such as one that signs sessions |
+| `digitalocean-spaces` | The servers make a new access key for DigitalOcean Spaces and delete the old one, see [below](#access-keys-for-digitalocean-spaces) |
 | `external` | A workflow or a person, see [below](#an-external-rotation). The servers only tell you when it is late |
 
 A secret with no rotator is treated like an `external` one. Restart the servers after changing the config, and check it with
@@ -22,8 +24,9 @@ A secret with no rotator is treated like an `external` one. Restart the servers 
 | `length` | Number of characters, up to 4096. Default 43 |
 | `alphabet` | The characters to choose from. Default letters and digits |
 
-A value must have at least 128 random bits. The secret needs a value to begin with, one field of type `string`, and no
-`expiry: required`. Nothing is rotated in preview environments. The servers need a [backup bucket](recovery.md#set-up), unless
+A value must have at least 128 random bits, and the secret one field of type `string`.
+
+Whatever the rotator, the secret needs a value to begin with, and no `expiry: required`. Nothing is rotated in preview environments. The servers need a [backup bucket](recovery.md#set-up), unless
 the config says `development: true`: an old credential is given up only once a backup has the new one.
 
 ## What happens
@@ -64,6 +67,55 @@ others send has to accept both versions for that long, and sign with the new one
 
 A `random` value is known only to Fob and to your services, so there is nobody to revoke it with. When the rotation is `done`, its
 version is marked `revoked`, and **your services must stop accepting it**. It can still be read by its number.
+
+## Access keys for DigitalOcean Spaces
+
+The secret has the two halves of one key, in these fields and no other. They are always read together, from one version:
+
+```yaml
+# fob.yaml
+secrets:
+  uploads:
+    owner: platform team
+    rotate: 30d
+    fields: {access_key_id: string, secret_access_key: string}
+```
+
+| Setting of `digitalocean-spaces` | |
+| --- | --- |
+| `token` | The `PROJECT/SECRET/ENV` in Fob that has the DigitalOcean token, in the field `value` |
+| `region` | Where the buckets are, such as `nyc3`. One key is for buckets in one region |
+| `buckets` | What a key may do in each bucket: `read` or `readwrite` |
+| `full_access` | `true`, in place of `buckets`, for a key that can do everything in every bucket of the account |
+| `grace` | How long the old key stays valid, in hours or days. Default `24h` |
+
+1. Make a personal access token at DigitalOcean with custom scopes, and no more than these:
+
+   | Scope | For |
+   | --- | --- |
+   | `spaces_key:create_credentials` | Making a key and seeing its secret half |
+   | `spaces_key:read` | Finding keys that a rotation left behind |
+   | `spaces_key:delete` | Deleting the old key |
+   | `spaces:read`, `regions:read`, `sizes:read`, `actions:read` | Nothing here, but DigitalOcean demands them with the others |
+
+   **This token can make a key for every bucket of the account, and delete every key.** There are no scopes for one bucket. So keep
+   it in a project of its own, where no application's role can read it.
+2. Store it, with the date on which it ends, so that Fob warns before: `fob set fob/digitalocean/main --expires 2027-03-01`.
+3. Store a key that works now in the secret itself, one that nothing else uses: **the first rotation deletes it.**
+4. Restart the servers with the new config, and check with `fob doctor --config`, which looks for the token but does not try it. The
+   servers must reach `api.digitalocean.com` and `REGION.digitaloceanspaces.com` on port 443. Then try it: `fob rotate quark/uploads/prod`.
+
+A new key is called `fob-` and a random ID that belongs to the rotation. Fob deletes keys with exactly that name, and the key of the
+version that it replaces. It never deletes any other.
+
+- **What is tried:** the new key asks for each bucket, or for the list of all with `full_access`. It writes nothing, so a missing right
+  to write is not noticed. A new key takes a moment to work: it gets 20 seconds, and then the next try.
+- **A bucket policy** (`PutBucketPolicy`) and a key for single buckets exclude each other at DigitalOcean. Such a bucket needs
+  `full_access`.
+- **The bucket of Fob's own backups** can have this too: its secret has the same fields. If the new key cannot write there, no backup
+  is made and the old key stays.
+- Without a token that works, the log has the `error_type` `rotator_token`. After the token was renamed or moved, a rotation in progress still
+  looks for it at the old place.
 
 ## By hand
 

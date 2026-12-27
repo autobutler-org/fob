@@ -36,7 +36,7 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.secret.expiry.min` | gauge | s | `fob.environment` | Time until the first value or certificate in an environment expires, below 0 once one has. Previews are left out. Every server reports the same, so take the minimum. Absent where nothing expires |
 | `fob.scheduler.last_success` | gauge | s | `fob.work` | When work of each kind was last done with success, as a Unix time. Every server reports the same, so take the maximum. Absent for a kind that never was |
 | `fob.lease.lost` | counter | {lease} | `fob.work` | Work that a server could not save, because its lease was over and another one may have begun. Nothing breaks, but a server was paused or very slow |
-| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, to upload a backup, or to call the webhook or the heartbeat address |
+| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, to upload a backup, to call the webhook or the heartbeat address, or to make, try, list or delete an access key |
 | `fob.backup.last_success` | gauge | s | none | When the last backup that was uploaded was taken, as a Unix time. Every server reports the same, so take the maximum. Absent before the first one |
 | `fob.rotation.due` | gauge | {rotation} | none | [Rotations](rotation.md) that wait: due, begun and not in their grace period yet, past it, or failed and not cleaned up. Those of `external` rotators are not counted. Every server reports the same, so take the maximum. Absent while Postgres is down |
 | `fob.rotation.lag` | gauge | s | none | How long the first of those has waited, 0 if there is none. Every server reports the same, so take the maximum |
@@ -66,9 +66,9 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.operation` | `read`, `write`, `check` (names, history and metadata, and `fob check`), `session`, `login`, `account`, `shape`, `environment`, `rotation` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, an unset secret, or a `fob check` that found a required one unset, incomplete, expired or unreadable); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
-| `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups), `webhook`, `heartbeat` |
+| `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups), `webhook`, `heartbeat`, `digitalocean` (its API and Spaces, for [rotations](rotation.md#access-keys-for-digitalocean-spaces); while a new key does not work yet, each try is a `fault`) |
 | `fob.work` | `expire-previews`, `compare-values`, `backup`, `alerts`, `heartbeat`, `rotate`, `seal-audit` |
-| `fob.rotator` | `random` |
+| `fob.rotator` | `random`, `digitalocean` |
 | `fob.rotation.result` | `done`, `failed`, `aborted` |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `previews` for all preview environments together; `other` for the rest together |
@@ -121,6 +121,7 @@ without saying which.
 
 Alert when `fob.rotation.lag` is over a few hours: a rotation waits an hour for a backup, and each failure logs `a rotation
 failed and will be tried again` with an `error_type`: `rotator` (the new credential could not be made, tried or revoked),
+`rotator_token` (the token for the provider's API is missing, was refused, or lacks a scope),
 `no_rotator` (upgrade this server), `unsuitable` (the secret is not one that its rotator can do), or one of those above.
 Alert on a rise of `fob.rotation.runs` with the result `failed` too.
 
