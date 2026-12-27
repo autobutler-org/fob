@@ -56,6 +56,10 @@ func (s Shape) Status(a Address) (status shape.Status, due time.Time) {
 	return s.Registered.Status(a.Secret, s.markers(a.Environment), value, time.Now())
 }
 
+// Expires returns when the current value at a expires. It is zero for never, or
+// for no value. It does not follow renames.
+func (s Shape) Expires(a Address) time.Time { return s.current[a].Expires }
+
 // Declares reports whether a may be written.
 func (s Shape) Declares(a Address) bool {
 	_, err := s.Writable(a.Secret, s.markers(a.Environment))

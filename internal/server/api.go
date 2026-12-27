@@ -102,6 +102,7 @@ func routes() []route {
 		{"PUT" + metadata, opWrite, "metadata.write", (*Server).writeMetadata, false},
 		{"DELETE" + metadata, opWrite, "destroy", (*Server).destroySecret, false},
 		{"GET /v1/secret/metadata/{project}", opCheck, "list", (*Server).listSecrets, false},
+		{"POST /v1/fob/check", opCheck, "deploy.check", (*Server).checkDeploy, false},
 		{"GET /v1/fob/projects/{project}/shape", opShape, "shape.read", (*Server).readShape, false},
 		{"PUT /v1/fob/projects/{project}/shape", opShape, "shape.apply", (*Server).applyShape, false},
 		{"POST /v1/fob/projects/{project}/shape/prune", opShape, "shape.prune", (*Server).pruneShape, false},
@@ -442,6 +443,9 @@ func (s *Server) listSecrets(req *http.Request, who caller) (any, error) {
 
 func (s *Server) lookupSelf(_ *http.Request, who caller) (any, error) {
 	return data(map[string]any{
+		// Vault's clients, External Secrets among them, refuse a token without a
+		// type. This is the one that can be looked up and revoked.
+		"type":     "service",
 		"accessor": who.ID, "display_name": who.Identity, "method": who.Method, "policies": who.roles,
 		"creation_time": who.CreatedAt.Unix(), "expire_time": who.ExpiresAt.UTC().Format(time.RFC3339),
 		"ttl": max(0, int64(time.Until(who.ExpiresAt).Seconds())),

@@ -2,6 +2,9 @@
 
 A server keeps nothing. Run as many as you like on one Postgres (17 or newer) with the same config and root key.
 
+[linux.md](linux.md) sets one up as a systemd service, [digitalocean.md](digitalocean.md) in Kubernetes, and
+[from-nothing.md](from-nothing.md) brings one back from a backup. This page is the reference. In short:
+
 ```sh
 export FOB_DATABASE_URL="$(cat /run/fob/database-url)"
 fob migrate
@@ -54,6 +57,12 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 Each server opens up to four more connections than `pool`: one for sealing [the audit log](audit.md) and three for the other
 work in the background, so that requests never wait for either.
 
+So Postgres has to allow (servers + 1) × (`pool` + 4) connections: a rollout has one more server for a while. `fob doctor
+--config` compares this with the limits of Postgres, less what others use.
+
+`fob doctor --config` also checks what the servers that run now have in common, the certificate, the keys, each issuer,
+the clock and the age of the last backup, and says how to fix what it finds.
+
 ## The servers' database role
 
 Give the servers a Postgres role of their own, which cannot change what the audit log says. The role that migrates owns
@@ -75,6 +84,10 @@ doctor --config` prints a note while the servers can still change the log.
 2. `fob keys init --root-key-file /run/fob/root.key`. It makes the keys that the new release adds, and otherwise does
    nothing. **A server from before the audit log needs this**: the new one does not start without the log's key.
 3. Restart the servers one at a time. What the old ones do until then is not in the audit log.
+
+Skip no step: a server does not start on a schema that is older than it needs, and says to run `fob migrate`. It starts on
+a newer one, so that servers of the previous release can restart during an upgrade, until a later release removes something
+that it uses. Then it says to upgrade `fob`.
 
 After step 2, do not run `fob keys reroot` from the older release: it leaves out the keys it does not know, and the servers
 could not open the store. If that happened, run it again to go back to the old root key.
@@ -181,13 +194,16 @@ A project stands for these roles. `fob doctor --roles` prints them in full.
 | `quark/pull-request` | A `pull_request` job | `check` in every environment the project maps |
 | `quark/workload/prod` | The service account in a namespace mapped to `prod` | `read` in `prod` |
 
-A job logs in and then uses Fob as a person does:
+A job logs in and then uses Fob as a person does. The action installs the release you name, after checking that it was
+built from this repository:
 
 ```yaml
 permissions: {id-token: write}
 environment: production
 env: {FOB_SERVER: https://fob.example.com}
 steps:
+  - uses: autobutler-org/fob@v0.1.0                    # better: the commit of the release
+    with: {version: v0.1.0}
   - run: fob login --role quark/deploy/prod
   - run: fob run --env prod -- make deploy
 ```
@@ -200,6 +216,39 @@ fob login --issuer cluster --role quark/workload/prod --token-file /var/run/secr
 
 The API is Vault's: `POST /v1/auth/ISSUER/login` with a `role` and a `jwt`. A session lasts 15 minutes, so a job or a
 pod can keep access for that long after it is gone, on top of what is left of its token.
+
+These roles read only their own project. If `quark` uses a secret of the project `shared`, write a role for its pods by
+hand, with a rule for each: `fob check` fails until every role that `quark` can run with may read it.
+
+### External Secrets
+
+The Vault provider of the [External Secrets](https://external-secrets.io) operator reads Fob, with the login of the
+application's own service account. Nothing of Fob's is stored in the cluster. One `SecretStore` for each namespace goes
+with the files of [`fob render`](manifest.md#deployment-files):
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata: {name: fob, namespace: quark}
+spec:
+  provider:
+    vault:
+      server: https://fob.example.com
+      path: secret
+      version: v2
+      caBundle: LS0tLS1CRUdJTi...                      # base64 of a PEM file, for a private authority
+      auth:
+        kubernetes:
+          mountPath: cluster                           # the issuer's name in the server config
+          role: quark/workload/prod
+          serviceAccountRef:
+            name: quark
+            audiences: [https://fob.example.com]       # the issuer's audience
+```
+
+The operator logs in, reads, and ends its session again each time. `make test/deploy` tests this with version 3.0.0.
+
+### Roles of your own
 
 A role of your own names an issuer and `claims` in place of `people`. Every claim must match, exactly; a list means any
 one of its values, and there are no patterns:
@@ -301,6 +350,12 @@ was stored before stays readable.
 A write can carry `expires_at`, a time in the future as RFC 3339 has it. It is stored in the metadata under that name. For
 a secret with `expiry: required`, a write without it is refused, and so is metadata without it.
 
+`POST /v1/fob/check` is `fob check`. It takes `project`, `environment`, the names in `secrets`, and in `deploys` the project
+that is deployed if that is another one. For each secret the answer has its status, what is missing, when it expires, and
+`unreadable_by`: those of the `workloads` that may not read it. A secret that the caller may not check is `denied`, whether
+or not it exists, and one that the shape does not have is `undeclared`. The answer is a 200 also when something is wrong.
+It names roles of the server config, to anyone who may check something of the project in that environment.
+
 Every value read is recorded with who read it, at most once a minute for each secret. A value that cannot be recorded is
 not returned.
 
@@ -311,6 +366,6 @@ in Postgres for a limited time, and if it dies another does the work when that t
 longer than that can save nothing afterwards.
 
 While Postgres is down the answer is 503 with `Retry-After`, and service returns by itself. `fob` tries again for 30
-seconds.
+seconds. When a connection is refused or lost it tries again for 6 seconds, but not a request that could then happen twice.
 
 At SIGTERM the server finishes the requests in progress, for up to 30 seconds.

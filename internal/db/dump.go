@@ -12,11 +12,12 @@ import (
 
 // backedUp are the tables that a backup has, in an order that satisfies their
 // foreign keys. leftOut are the others: a restored store starts without
-// sessions, failed logins and leases, and an archive records the schema version
-// by itself. TestEveryTableIsInTheBackupOrLeftOut fails for a table in neither.
+// sessions, failed logins, leases and servers, and an archive records the schema
+// version by itself, which also says what schema_support holds.
+// TestEveryTableIsInTheBackupOrLeftOut fails for a table in neither.
 var (
 	backedUp = []string{"store", "secrets", "secret_versions", "accounts", "shapes", "previews", "secret_reads", "audit_entries", "audit_seals", "audit_state", "alerts", "rotations"}
-	leftOut  = []string{"schema_migrations", "sessions", "login_limits", "jobs"}
+	leftOut  = []string{"schema_migrations", "sessions", "login_limits", "jobs", "servers", "schema_support"}
 )
 
 var (

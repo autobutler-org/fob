@@ -75,6 +75,12 @@ func loadManifest() (foundManifest, error) {
 	if err != nil {
 		return fail(err)
 	}
+	return readManifest(dir, path)
+}
+
+// readManifest reads the manifest at path. Messages show it as seen from dir.
+func readManifest(dir, path string) (foundManifest, error) {
+	fail := func(err error) (foundManifest, error) { return foundManifest{}, err }
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return fail(err)

@@ -23,6 +23,8 @@ Commands:
   meta                  Show or change a secret's metadata.
   rm                    Delete a secret's value.
   status                Show which secrets are set in which environments.
+  check                 Check that a deployment will find its secrets.
+  render                Write the deployment files that fob.yaml stands for.
   shape apply           Register the secrets that fob.yaml declares.
   shape prune           Delete retired secrets that nobody reads any more.
   env ls                List a project's environments.

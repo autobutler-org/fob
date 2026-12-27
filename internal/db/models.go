@@ -113,6 +113,11 @@ type Rotation struct {
 	FinishedAt   *time.Time
 }
 
+type SchemaSupport struct {
+	One          bool
+	OldestServer int32
+}
+
 type Secret struct {
 	Project          string
 	Secret           string
@@ -143,6 +148,13 @@ type SecretVersion struct {
 	CreatedAt       time.Time
 	FieldCount      pgtype.Int4
 	CertificateEnds *time.Time
+}
+
+type Server struct {
+	ID      string
+	Version string
+	Config  string
+	SeenAt  time.Time
 }
 
 type Session struct {

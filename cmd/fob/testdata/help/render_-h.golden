@@ -1,0 +1,22 @@
+$ fob render -h
+exit 0
+--- stdout
+usage: fob render [flags]
+
+Write a file for each environment to the paths that 'render' has in the nearest
+fob.yaml: with 'kubernetes', an ExternalSecret for the External Secrets operator,
+and with 'systemd', a drop-in that starts a service through 'fob run'. Commit
+them. They name secrets and hold no value.
+
+With --check nothing is written, and it exits 1 if a file is not what fob.yaml
+stands for. Any change of fob.yaml or of a template needs a new render.
+
+It asks no server and needs no login. A file that it did not write is never
+replaced.
+
+Flags:
+  --check
+      compare the files, and write nothing
+  --env ENVIRONMENT
+      only this environment, and not all of them
+--- stderr

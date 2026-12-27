@@ -247,6 +247,30 @@ func (t *Telemetry) WatchRotation(rotators, results []string, backlog func(conte
 	return nil
 }
 
+// WatchServers reports, at each collection, how many servers run and how many
+// different configs they have. While count fails nothing is reported.
+func (t *Telemetry) WatchServers(count func(context.Context) (servers, configs int64, err error)) error {
+	m := t.instruments.meter
+	replicas, err1 := m.Int64ObservableGauge("fob.replicas", metric.WithUnit("{server}"), metric.WithDescription("Servers that run on this database."))
+	configs, err2 := m.Int64ObservableGauge("fob.replica.configs", metric.WithUnit("{config}"), metric.WithDescription("Different configs among those servers."))
+	if err := errors.Join(err1, err2); err != nil {
+		return fmt.Errorf("create the server gauges: %w", err)
+	}
+	_, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+		defer cancel()
+		if s, c, err := count(ctx); err == nil {
+			o.ObserveInt64(replicas, s)
+			o.ObserveInt64(configs, c)
+		}
+		return nil
+	}, replicas, configs)
+	if err != nil {
+		return fmt.Errorf("register the server gauges: %w", err)
+	}
+	return nil
+}
+
 // queryTimeout is how long one collection may spend on each query of its own.
 const queryTimeout = 2 * time.Second
 

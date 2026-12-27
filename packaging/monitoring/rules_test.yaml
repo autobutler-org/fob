@@ -1,0 +1,125 @@
+# promtool test rules packaging/monitoring/rules_test.yaml, or `make test/rules`.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: denied, rejected and throttled requests are not on either side
+    interval: 1m
+    input_series:
+      - {series: 'fob_operations_total{job="fob", fob_operation="read", fob_outcome="ok"}', values: 0+100x400}
+      - {series: 'fob_operations_total{job="fob", fob_operation="read", fob_outcome="denied"}', values: 0+100000x400}
+      - {series: 'fob_operations_total{job="fob", fob_operation="write", fob_outcome="rejected"}', values: 0+100000x400}
+      - {series: 'fob_operations_total{job="fob", fob_operation="login", fob_outcome="throttled"}', values: 0+100000x400}
+      # A second installation has the same floods and one fault in fifty.
+      - {series: 'fob_operations_total{job="faulty", fob_operation="read", fob_outcome="ok"}', values: 0+98x400}
+      - {series: 'fob_operations_total{job="faulty", fob_operation="read", fob_outcome="fault", error_type="internal"}', values: 0+2x400}
+      - {series: 'fob_operations_total{job="faulty", fob_operation="read", fob_outcome="denied"}', values: 0+100000x400}
+    promql_expr_test:
+      - expr: fob:availability_errors:ratio_rate1h
+        eval_time: 6h
+        exp_samples:
+          - {labels: 'fob:availability_errors:ratio_rate1h{job="fob"}', value: 0}
+          - {labels: 'fob:availability_errors:ratio_rate1h{job="faulty"}', value: 0.02}
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: FobAvailabilityBurnsFast
+        exp_alerts:
+          - exp_labels: {job: faulty, severity: page}
+            exp_annotations: &availability
+              summary: Fob fails too many requests
+              description: At this rate a month of the budget is gone within five days. See error_type in the logs and fob_operations_total by error_type. Run fob doctor --config on a server.
+
+  - name: a fault that is over stops the alert, and a small one only makes a ticket
+    interval: 1m
+    input_series:
+      - {series: 'fob_operations_total{job="over", fob_outcome="ok"}', values: 0+100x500}
+      - {series: 'fob_operations_total{job="over", fob_outcome="fault"}', values: 0+10x200 2000x300}
+      - {series: 'fob_operations_total{job="small", fob_outcome="ok"}', values: 0+1000x500}
+      - {series: 'fob_operations_total{job="small", fob_outcome="fault"}', values: 0+2x500}
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: FobAvailabilityBurnsFast
+        exp_alerts: [{exp_labels: {job: over, severity: page}, exp_annotations: *availability}]
+      - {eval_time: 8h, alertname: FobAvailabilityBurnsFast, exp_alerts: []}
+      - eval_time: 3h
+        alertname: FobAvailabilityBurnsSlowly
+        exp_alerts:
+          - exp_labels: {job: over, severity: ticket}
+            exp_annotations: &slowly
+              summary: Fob fails too many requests
+              description: At this rate the budget does not last the month. See error_type in the logs and fob_operations_total by error_type. Run fob doctor --config on a server.
+          - {exp_labels: {job: small, severity: ticket}, exp_annotations: *slowly}
+
+  - name: latency counts what worked, but not logins
+    interval: 1m
+    input_series:
+      - {series: 'fob_operation_duration_seconds_bucket{job="slow", fob_operation="read", fob_outcome="ok", le="0.1"}', values: 0+80x400}
+      - {series: 'fob_operation_duration_seconds_count{job="slow", fob_operation="read", fob_outcome="ok"}', values: 0+100x400}
+      - {series: 'fob_operation_duration_seconds_bucket{job="fine", fob_operation="read", fob_outcome="ok", le="0.1"}', values: 0+100x400}
+      - {series: 'fob_operation_duration_seconds_count{job="fine", fob_operation="read", fob_outcome="ok"}', values: 0+100x400}
+      - {series: 'fob_operation_duration_seconds_bucket{job="fine", fob_operation="login", fob_outcome="ok", le="0.1"}', values: 0x400}
+      - {series: 'fob_operation_duration_seconds_count{job="fine", fob_operation="login", fob_outcome="ok"}', values: 0+100x400}
+    alert_rule_test:
+      - eval_time: 6h
+        alertname: FobLatencyBurnsFast
+        exp_alerts:
+          - exp_labels: {job: slow, severity: page}
+            exp_annotations:
+              summary: Fob is slow
+              description: At this rate a month of the budget is gone within five days. Look at db_client_operation_duration_seconds and db_client_connection_wait_time_seconds.
+
+  - name: the outside probe and backups
+    interval: 1m
+    input_series:
+      - {series: 'probe_success{job="fob-probe", instance="a"}', values: 1x10 0x20}
+      - {series: 'fob_ready_ratio{job="fob"}', values: 1x200}
+      - {series: 'fob_backup_last_success_seconds{job="fob"}', values: 0x200}
+      - {series: 'fob_ready_ratio{job="never"}', values: 1x200}
+    alert_rule_test:
+      - {eval_time: 10m, alertname: FobUnreachable, exp_alerts: []}
+      - eval_time: 14m
+        alertname: FobUnreachable
+        exp_alerts:
+          - exp_labels: {job: fob-probe, instance: a, severity: page}
+            exp_annotations:
+              summary: Fob does not answer from outside
+              description: /v1/fob/health failed for two minutes. A dead server reports nothing by itself. Look at the servers and at Postgres.
+      - {eval_time: 2h, alertname: FobBackupOld, exp_alerts: []}
+      - eval_time: 130m
+        alertname: FobBackupOld
+        exp_alerts:
+          - exp_labels: {job: fob, severity: page}
+            exp_annotations:
+              summary: The last backup of Fob is more than two hours old
+              description: Look for "the backup failed" and its error_type in the logs.
+      - eval_time: 130m
+        alertname: FobBackupMissing
+        exp_alerts:
+          - exp_labels: {job: never, severity: ticket}
+            exp_annotations:
+              summary: Fob has never made a backup
+              description: Set backup.bucket, or look for "the backup failed" in the logs. Remove this rule for a server with no real secrets.
+
+  - name: rotations
+    interval: 1m
+    input_series:
+      - {series: 'fob_rotation_lag_seconds{job="late"}', values: 0+60x400}
+      - {series: 'fob_rotation_lag_seconds{job="fine"}', values: 0+60x90 0x310}
+      - {series: 'fob_rotation_runs_total{job="late", fob_rotator="random", fob_rotation_result="failed"}', values: 0x100 1x300}
+      - {series: 'fob_rotation_runs_total{job="fine", fob_rotator="random", fob_rotation_result="aborted"}', values: 0x100 1x300}
+    alert_rule_test:
+      - {eval_time: 6h, alertname: FobRotationLate, exp_alerts: []}
+      - eval_time: 370m
+        alertname: FobRotationLate
+        exp_alerts:
+          - exp_labels: {job: late, severity: ticket}
+            exp_annotations:
+              summary: A rotation has waited for more than six hours
+              description: 'Look for "a rotation failed" and its error_type in the logs, and check that backups are made: an old credential is kept until one has the new.'
+      - {eval_time: 90m, alertname: FobRotationFailed, exp_alerts: []}
+      - eval_time: 110m
+        alertname: FobRotationFailed
+        exp_alerts:
+          - exp_labels: {job: late, fob_rotator: random, severity: ticket}
+            exp_annotations:
+              summary: Fob gave up on a rotation
+              description: The old credential is still current. Fob's own messages name the secret, if alerts.webhook is set.

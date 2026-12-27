@@ -31,6 +31,8 @@ fob set db/dev                  # asks for the value, or reads it from standard 
 fob run -- npm start            # with the variables and files that fob.yaml declares
 eval "$(fob export)"            # or in the shell you are in, or an .envrc for direnv
 fob sync                        # writes .env and other files, for tools that need them
+fob check --env prod            # before a deployment: is everything it needs there
+fob render                      # writes files for External Secrets and systemd
 fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
 fob history db/dev
@@ -45,7 +47,9 @@ A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob l
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys,
-[docs/recovery.md](docs/recovery.md) how to back it up and restore it, [docs/rotation.md](docs/rotation.md) how to rotate secrets, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
+[docs/linux.md](docs/linux.md) and [docs/digitalocean.md](docs/digitalocean.md) install one on a Linux machine and on Kubernetes,
+[docs/from-nothing.md](docs/from-nothing.md) brings one back when everything else is gone,
+[docs/recovery.md](docs/recovery.md) says how to back it up and restore it, [docs/rotation.md](docs/rotation.md) how to rotate secrets, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
 
 ## What the post-quantum claim covers
 
@@ -72,6 +76,7 @@ make build
 make check
 ```
 
-The database tests need Docker: `make serve/postgres`, then `make test/db`.
+The database tests need Docker: `make serve/postgres`, then `make test/db`. `make test/deploy` tests External Secrets and
+systemd in a cluster of its own, and needs helm and kubectl too.
 
 `make help` lists every target. [AGENTS.md](AGENTS.md) has the conventions.

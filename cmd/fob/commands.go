@@ -66,6 +66,8 @@ func commands() []command {
 		metaCommand(),
 		rmCommand(),
 		statusCommand(),
+		checkCommand(),
+		renderCommand(),
 		shapeApplyCommand(),
 		shapePruneCommand(),
 		envListCommand(),

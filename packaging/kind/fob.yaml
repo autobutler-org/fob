@@ -1,0 +1,6 @@
+version: 1
+project: load
+environments: {dev: {}}
+secrets:
+  first: {}
+  second: {}

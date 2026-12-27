@@ -317,9 +317,9 @@ func (w *Worker) call(ctx context.Context, l store.Lease, f func(context.Context
 }
 
 // Backlog returns how many rotations are waiting for a server, and for how long
-// the first of them has. That is one that is due and has not published a new
-// version, one whose grace period is over, and one that failed and still has to
-// be cleaned up.
+// the first of them has. That is one that is due, one that began and is not in its
+// grace period yet, one whose grace period is over, and one that failed and still
+// has to be cleaned up.
 func Backlog(ctx context.Context, st *store.Store, secrets map[store.Address]Settings) (waiting int, lag time.Duration, err error) {
 	shapes, err := st.Shapes(ctx)
 	if err != nil {

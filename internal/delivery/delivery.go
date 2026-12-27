@@ -88,9 +88,11 @@ func Needs(m manifest.Manifest, env string, files bool) []Need {
 			add(f.Reference)
 		}
 	}
-	return slices.SortedFunc(maps.Keys(needs), func(a, b Need) int {
-		return cmp.Or(cmp.Compare(a.Project, b.Project), cmp.Compare(a.Secret, b.Secret))
-	})
+	return slices.SortedFunc(maps.Keys(needs), compareNeeds)
+}
+
+func compareNeeds(a, b Need) int {
+	return cmp.Or(cmp.Compare(a.Project, b.Project), cmp.Compare(a.Secret, b.Secret))
 }
 
 // Server is what this package asks a server for.
@@ -335,7 +337,7 @@ func contentOf(f manifest.File, values Values, root fs.FS, received map[string]r
 		if err != nil {
 			return nil, false, fmt.Errorf("read the template (check that it is there, and no link to somewhere outside this directory): %w", err)
 		}
-		content, err = fill(f.Template, text, received)
+		content, err = Fill(f.Template, text, received)
 		return content, err == nil, err
 	}
 	fields, ok := values[needOf(f.Reference)]
@@ -371,10 +373,10 @@ func contentOf(f manifest.File, values Values, root fs.FS, received map[string]r
 
 var placeholder = regexp.MustCompile(`\{\{\s*\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 
-// fill replaces every {{ .NAME }} in text with what the application receives as
+// Fill replaces every {{ .NAME }} in text with what the application receives as
 // NAME, and with nothing for a variable that is unset. There is no other
 // syntax. The error has the template's file and line.
-func fill(file string, text []byte, received map[string]redact.Value) ([]byte, error) {
+func Fill(file string, text []byte, received map[string]redact.Value) ([]byte, error) {
 	var out bytes.Buffer
 	fail := func(at int, format string, args ...any) ([]byte, error) {
 		return nil, fmt.Errorf("%s:%d: %s", Shown(file), 1+bytes.Count(text[:at], []byte("\n")), fmt.Sprintf(format, args...))
@@ -398,6 +400,15 @@ func fill(file string, text []byte, received map[string]redact.Value) ([]byte, e
 		out.Write(value.Reveal())
 	}
 	return out.Bytes(), nil
+}
+
+// Variables returns the names that a template uses.
+func Variables(text []byte) []string {
+	var names []string
+	for _, found := range placeholder.FindAllSubmatch(text, -1) {
+		names = append(names, string(found[1]))
+	}
+	return names
 }
 
 // shellSpecial are variables that a shell does not simply keep. Setting one can
