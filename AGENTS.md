@@ -31,6 +31,7 @@ internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and t
 internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
                     token's claims; workloadtest/ is an issuer for tests
 internal/alert/     which alerts about secrets are due, and the calls to the webhook and the heartbeat address; no clock of its own
+internal/rotate/    replaces credentials: takes each rotation from one saved state to the next, and the rotators; the state is in store
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/backup/    recovery keys, the encrypted archive, uploading it to S3, and restoring it; testdata/ has a backup of each schema version
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
@@ -46,7 +47,7 @@ packaging/          systemd/ (the units), monitoring/ (dashboard, rules, probe),
 action.yml          the GitHub Action that installs a pinned release
 compose.yaml        the development Postgres, on loopback
 e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/deploy
-docs/               manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
+docs/               manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); rotation.md (the states of a rotation, and writing an external one); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
 .github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-deploy, make check, govulncheck, packaging, kind, systemd), release.yml (on a tag: binaries, image, chart and their attestations), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
@@ -71,7 +72,8 @@ that must stay up, or memory that another replica would need. State belongs in P
 Two rules in `internal/store` keep servers from crossing each other. Keep them when you add a write:
 
 - Every write locks the `store` row `FOR SHARE` first, and every key change locks it `FOR UPDATE` first. Then lock the
-  project's `shapes` row (`FOR SHARE` for a write, `FOR UPDATE` for an apply), then the `secrets` row. Always in that order.
+  project's `shapes` row (`FOR SHARE` for a write, `FOR UPDATE` for an apply), then the `secrets` row,
+  then the `rotations` row. Always in that order.
   Recording a read is the one exception: it has a table of its own, so that reads never wait for writes.
 - Every read gets the wrapped KEK in the same statement as the row it wraps.
 
@@ -91,6 +93,10 @@ must not break it: add first, remove in a later release. One that removes someth
 
 A new table goes into `backedUp` or `leftOut` in `internal/db/dump.go`. After adding a migration, run
 `make test/backup-fixture` and commit the file: later releases must be able to restore it.
+
+A rotation (`internal/rotate`) saves each state before the outside calls that belong to it, and every change of it goes through
+`Store.change`. A call can come after another server went on, so a `Rotator` never removes anything in `Create`, and
+`revoking` is committed before the first `Revoke`. `TestStoppedAtEveryStep` stops a server around every call and commit.
 
 ## Secrets
 

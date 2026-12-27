@@ -1,17 +1,42 @@
 $ fob rotate -h
 exit 0
 --- stdout
-usage: fob rotate [flags]
+usage: fob rotate [flags] [<address>]
 
-A restored store does not rotate credentials, so that it cannot replace those that
-the original store still uses. With --resume, end that pause, once no server
-runs on the original any more. It uses the database and the root key directly.
+Replace the credential in SECRET/ENV, or in PROJECT/SECRET/ENV, without waiting
+until it is due. The server config has to name a rotator for it. This only starts
+a rotation: the servers go on with it, and both versions work until the grace
+period is over.
 
-This release does not rotate anything by itself yet.
+  --status   show the last rotation
+  --abort    go back to the old version, until the old credential is revoked
+
+After a restore nothing is rotated, so that the copy cannot replace credentials
+that the original store still uses. 'fob rotate --resume' ends that, once no
+server runs on the original any more. It takes no address, and uses the database
+and the root key directly. docs/rotation.md is the whole guide.
 
 Flags:
+  --abort
+      end the rotation in progress, and go back to the old version
   --config FILE
       the server config file (default /etc/fob/config.yaml)
+  --json
+      print JSON
+  --project PROJECT
+      the project, when the address does not name one
   --resume
-      let the servers rotate again (required)
+      let the servers rotate again after a restore
+  --status
+      show the last rotation, and start none
+
+Environment:
+  FOB_SERVER
+      The server's address, such as https://fob.example.com.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+  FOB_PROJECT
+      The project of an address that does not name one.
 --- stderr

@@ -14,6 +14,7 @@ import (
 	"github.com/autobutler-org/fob/internal/config"
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/store"
 )
 
@@ -61,6 +62,7 @@ func (s *Server) jobs() []job {
 		{store.WorkPreviews, everyMinute, 5 * time.Minute, 15 * time.Minute, s.expirePreviews},
 		{store.WorkCompare, 24 * time.Hour, 30 * time.Minute, 26 * time.Hour, s.compareValues},
 		{store.WorkAlerts, everyMinute, 5 * time.Minute, 15 * time.Minute, s.sendAlerts},
+		{store.WorkRotate, everyMinute, 5 * time.Minute, 15 * time.Minute, s.rotate},
 	}
 	if s.backups.enabled {
 		list = append(list, job{store.WorkBackup, time.Hour, 30 * time.Minute, 2 * time.Hour, s.backUp})
@@ -87,6 +89,7 @@ func (s *Server) startWork(ctx context.Context, cfg config.Config, roots []envel
 		pool.Close()
 		return nil, err
 	}
+	st = st.CopyTo(copyAudit(s.telemetry))
 	ctx, cancel := context.WithCancel(ctx)
 	var running sync.WaitGroup
 	for _, j := range s.jobs() {
@@ -162,6 +165,9 @@ func workError(ctx context.Context, err error) string {
 		{alert.ErrDelivery, "delivery"},
 		{alert.ErrNoAddress, "alerts_address"},
 		{backup.ErrStorage, "storage"},
+		{rotate.ErrCall, "rotator"},
+		{rotate.ErrNoRotator, "no_rotator"},
+		{rotate.ErrUnsuitable, "unsuitable"},
 		{backup.ErrNoCredentials, "storage_credentials"},
 		{db.ErrSchemaNew, "schema_newer"},
 	} {
@@ -209,7 +215,7 @@ func (s *Server) sendAlerts(ctx context.Context, st *store.Store, l store.Lease,
 	if !s.alerts.sends {
 		return time.Time{}, err
 	}
-	sent, sendErr := alert.Run(ctx, st, l, s.alerts.webhook, s.observe("webhook"))
+	sent, sendErr := alert.Run(ctx, st, l, s.alerts.webhook, s.automatic, s.observe("webhook"))
 	if sent > 0 {
 		log.Info("sent alerts about secrets", "alerts", sent)
 	}

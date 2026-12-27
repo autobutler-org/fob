@@ -93,6 +93,26 @@ type Preview struct {
 	ExpiresAt   time.Time
 }
 
+type Rotation struct {
+	Project      string
+	Secret       string
+	Environment  string
+	Number       int64
+	Plan         []byte
+	State        string
+	OldVersion   int64
+	NewVersion   int64
+	Revoking     bool
+	Reason       string
+	Failures     int32
+	FailingSince *time.Time
+	StartedAt    time.Time
+	BackupAfter  *time.Time
+	DrainUntil   *time.Time
+	NextAt       time.Time
+	FinishedAt   *time.Time
+}
+
 type SchemaSupport struct {
 	One          bool
 	OldestServer int32

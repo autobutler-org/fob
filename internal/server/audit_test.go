@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/store"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
 )
@@ -39,6 +41,7 @@ func TestEveryRequestHasOneEntry(t *testing.T) {
 	site := newSite(t)
 	site.withWorkloads(t)
 	site.cfg.Roles["all"] = policy.Role{Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}), Accounts: true}
+	site.cfg.Rotators = map[string]rotate.Settings{"demo/db/dev": {With: rotate.KindRandom}}
 	s := site.start(t)
 	s.person(t, "dana", "correct horse battery")
 	fill := strings.NewReplacer("{project}", "demo", "{secret}", "db", "{environment}", "dev", "{username}", "dana", "{id}", "x", "{issuer}", "github")
@@ -47,6 +50,12 @@ func TestEveryRequestHasOneEntry(t *testing.T) {
 	done := map[string]bool{}
 	count := site.countEntries(t)
 	for _, r := range routes() {
+		if r.action == "rotation.start" { // what was there is destroyed by now
+			value := map[string]redact.Value{"value": redact.New([]byte("x"))}
+			if _, err := site.store.Put(t.Context(), store.Address{Project: "demo", Secret: "db", Environment: "dev"}, value, time.Time{}, store.AnyVersion); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for _, token := range []string{site.token(t, "all"), site.token(t, "check"), "not a token", ""} {
 			for _, body := range []string{good, "not JSON"} {
 				method, path, _ := strings.Cut(r.pattern, " ")
@@ -66,7 +75,7 @@ func TestEveryRequestHasOneEntry(t *testing.T) {
 			}
 		}
 	}
-	for _, action := range []string{"read", "write", "delete", "check", "deploy.check", "list", "destroy", "shape.read", "shape.apply", "logout", "user.list", "user.add", "user.reset", "session.revoke"} {
+	for _, action := range []string{"read", "write", "delete", "check", "deploy.check", "list", "destroy", "shape.read", "shape.apply", "logout", "user.list", "user.add", "user.reset", "session.revoke", "rotation.start", "rotation.show", "rotation.abort"} {
 		if !done[action] {
 			t.Errorf("no %s succeeded, so this proves less than it should", action)
 		}

@@ -232,6 +232,9 @@ func (s *Store) PruneShape(ctx context.Context, project string) (pruned map[stri
 		if len(names) == 0 {
 			return nil
 		}
+		if err := refuseRotating(ctx, q, project, names); err != nil {
+			return err
+		}
 		if err := q.PruneVersions(ctx, db.PruneVersionsParams{Project: project, Secrets: names}); err != nil {
 			return err
 		}

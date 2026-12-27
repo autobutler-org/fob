@@ -38,6 +38,9 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.lease.lost` | counter | {lease} | `fob.work` | Work that a server could not save, because its lease was over and another one may have begun. Nothing breaks, but a server was paused or very slow |
 | `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, to upload a backup, or to call the webhook or the heartbeat address |
 | `fob.backup.last_success` | gauge | s | none | When the last backup that was uploaded was taken, as a Unix time. Every server reports the same, so take the maximum. Absent before the first one |
+| `fob.rotation.due` | gauge | {rotation} | none | [Rotations](rotation.md) that wait: due, begun and not in their grace period yet, past it, or failed and not cleaned up. Those of `external` rotators are not counted. Every server reports the same, so take the maximum. Absent while Postgres is down |
+| `fob.rotation.lag` | gauge | s | none | How long the first of those has waited, 0 if there is none. Every server reports the same, so take the maximum |
+| `fob.rotation.runs` | counter | {rotation} | `fob.rotator`, `fob.rotation.result` | Rotations that ended |
 | `fob.audit.write.failures` | counter | {failure} | none | Entries that could not be written to the audit log. The request got an error and did nothing |
 | `fob.audit.unsealed.age` | gauge | s | none | Age of the oldest audit entry that is in no seal, 0 if there is none. Every server reports the same, so take the maximum |
 | `fob.replicas` | gauge | {server} | none | Servers that run on this database. One that was killed counts for another minute. Every server reports the same, so take the maximum |
@@ -60,11 +63,13 @@ A test fails when the server exports a metric or an attribute that is not in thi
 
 | Attribute | Values |
 | --- | --- |
-| `fob.operation` | `read`, `write`, `check` (names, history and metadata, and `fob check`), `session`, `login`, `account`, `shape`, `environment` |
+| `fob.operation` | `read`, `write`, `check` (names, history and metadata, and `fob check`), `session`, `login`, `account`, `shape`, `environment`, `rotation` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, an unset secret, or a `fob check` that found a required one unset, incomplete, expired or unreadable); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
 | `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups), `webhook`, `heartbeat` |
-| `fob.work` | `expire-previews`, `compare-values`, `backup`, `alerts`, `heartbeat`, `seal-audit` |
+| `fob.work` | `expire-previews`, `compare-values`, `backup`, `alerts`, `heartbeat`, `rotate`, `seal-audit` |
+| `fob.rotator` | `random` |
+| `fob.rotation.result` | `done`, `failed`, `aborted` |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `previews` for all preview environments together; `other` for the rest together |
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `expiring` (within 30 days, or expired), `stale` (its rotation is overdue), `n/a` (marked `not_applicable`) |
@@ -114,6 +119,11 @@ secret with the address is missing or is not an `https://` URL), `work_overdue` 
 `lease_lost`, or one of those above. The log also warns when a protected value is the same as in another environment,
 without saying which.
 
+Alert when `fob.rotation.lag` is over a few hours: a rotation waits an hour for a backup, and each failure logs `a rotation
+failed and will be tried again` with an `error_type`: `rotator` (the new credential could not be made, tried or revoked),
+`no_rotator` (upgrade this server), `unsuitable` (the secret is not one that its rotator can do), or one of those above.
+Alert on a rise of `fob.rotation.runs` with the result `failed` too.
+
 Alert when `fob.secret.expiry.min` is under a few days. It and `fob.scheduler.last_success` come straight from Postgres,
 so they go on when the webhook is broken.
 
@@ -151,6 +161,8 @@ line:
 - 30, 14, 7 and 1 days before the `expires_at` of a value, before the end of the first certificate in it, and before its
   rotation is due by `rotate`. If a rotation comes more often than that, only the shorter warnings are sent.
 - Once a day after that date, until there is a new version or a later date.
+- For a secret that the servers [rotate themselves](rotation.md), none of those about its rotation until it is a day late. There
+  is one line when a rotation fails, and one a day while one cannot go on.
 - Once a day for each of those secrets that has no `owner` in `fob.yaml`.
 - Once a day for each protected value that is the [same in another environment](manifest.md#the-same-value-in-two-environments).
 
@@ -159,8 +171,8 @@ server dies just after it sent one, that message can come twice.
 
 **The heartbeat is how you learn that Fob has stopped.** Use a service that raises an alarm when the calls stop, such as
 Healthchecks.io or a dead man's switch of your own, and let it wait five minutes. The call is a GET, once a minute from one
-of the servers. It is made only if every kind of work was done lately: the previews, the alerts, sealing the audit log, the
-daily comparison and the hourly backup. So one that hangs or fails stops the heartbeat, though every server is healthy.
+of the servers. It is made only if every kind of work was done lately: the previews, the alerts, the rotations, sealing the audit
+log, the daily comparison and the hourly backup. So one that hangs or fails stops the heartbeat, though every server is healthy.
 `fob.scheduler.last_success` then shows which.
 
 ## Health endpoints

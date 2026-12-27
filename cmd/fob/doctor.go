@@ -21,6 +21,7 @@ import (
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/server"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/workload"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -145,6 +146,7 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 		report("clock", checkClock(ctx, st.Clock))
 		checkBackups(ctx, cfg, st, len(servers) > 0, report, note)
 		checkAlerts(ctx, cfg, st, report, note)
+		checkRotators(ctx, cfg, st, report, note)
 	}
 	if others, err := db.Neighbors(ctx, pool); err == nil && len(others) > 0 {
 		note("Postgres also holds " + strings.Join(others, ", ") + ": give Fob a database server of its own. Changing an application's password there, or restoring or overloading it, would take away the store that holds the new password")
@@ -269,6 +271,25 @@ func checkAlerts(ctx context.Context, cfg config.Config, st *store.Store, report
 			report("address of the "+call.name, err)
 		} else {
 			note(call.without + ": set alerts." + call.name + " in the server config, see docs/observability.md")
+		}
+	}
+}
+
+// checkRotators looks for rotators that will not do what someone expects.
+func checkRotators(ctx context.Context, cfg config.Config, st *store.Store, report func(string, error) bool, note func(string)) {
+	if len(cfg.Rotators) == 0 {
+		return
+	}
+	shapes, err := st.Shapes(ctx)
+	if !report("secrets of the rotators", err) {
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Rotators)) {
+		parts := strings.Split(name, "/") // three, as the config was checked
+		if declared, ok := shapes[parts[0]].Secrets[parts[1]]; !ok || declared.State != shape.Active {
+			note("rotators names " + name + ", and no fob.yaml declares that secret now: correct the name, or remove it")
+		} else if declared.Rotate == "" {
+			note(name + " has a rotator and no interval, so nothing makes it due: set rotate in fob.yaml")
 		}
 	}
 }

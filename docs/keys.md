@@ -7,6 +7,7 @@ root key       32 random bytes in a file, never in the database
  └─ KEK        random, one at a time; in the store row, encrypted by the root key
      ├─ password hashes
      ├─ each project's shape
+     ├─ the plan of each rotation: its random ID, its rotator and its settings
      ├─ data key   random, one per secret version; encrypted by the KEK
      │   └─ the version's fields
      └─ each secret's metadata
@@ -14,7 +15,8 @@ root key       32 random bytes in a file, never in the database
 
 Everything is AES-256-GCM with random nonces. Fob encrypts before it talks to Postgres, so the database, its log and its
 backups hold only ciphertext, plus what is not encrypted: names of secrets, projects, environments and people, version
-numbers, states, dates (also of when a certificate ends), how many fields a version has, which alerts were sent, and
+numbers, states, dates (also of when a certificate ends), how many fields a version has, which alerts were sent, the state and dates
+of each [rotation](rotation.md), and
 [the audit log](audit.md). The length of a ciphertext gives away the length of the values in it.
 
 Each ciphertext is bound to the store, its purpose, project, secret, environment, version and wrapping key. One copied
@@ -23,6 +25,7 @@ to any other place does not open. Someone who can edit the database can still do
 - delete rows, or put back an old copy of rows that belong together
 - make another version of a secret the current one, because a version's state is not authenticated
 - change dates and field counts, and delete the counts of failed logins
+- change the state and dates of a rotation, so that the old credential is revoked early, or never
 - keep an alert from being sent, by changing the record of those that were
 
 A setup code and a session are not stored, only an HMAC of each under the session key. A session's row is authenticated
@@ -57,8 +60,8 @@ read is always refused.
 
 ## Change the KEK
 
-`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata, the shapes and
-the password hashes in one transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
+`fob keys rotate --root-key-file root.key` replaces the KEK and rewraps every data key, all metadata, the shapes, the plans
+of rotations and the password hashes in one transaction. Servers keep reading, and writes wait until it finishes. Killing it changes nothing.
 
 ## Change the root key
 

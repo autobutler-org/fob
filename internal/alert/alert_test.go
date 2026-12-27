@@ -34,10 +34,12 @@ type site struct {
 	pool    *pgxpool.Pool
 	now     time.Time
 	webhook store.Address
-	hook    *httptest.Server
-	mu      sync.Mutex
-	status  int
-	got     []string
+	// automatic are the secrets that the servers rotate.
+	automatic map[store.Address]bool
+	hook      *httptest.Server
+	mu        sync.Mutex
+	status    int
+	got       []string
 }
 
 func newSite(t *testing.T, declared string) *site {
@@ -112,7 +114,7 @@ func (s *site) run(st *store.Store) error {
 		return err
 	}
 	l.At = s.now
-	_, err = alert.Run(ctx, st, l, s.webhook, func(context.Context, time.Duration, bool) {})
+	_, err = alert.Run(ctx, st, l, s.webhook, func(a store.Address) bool { return s.automatic[a] }, func(context.Context, time.Duration, bool) {})
 	return errors.Join(err, st.Postpone(ctx, l, 0))
 }
 
@@ -231,7 +233,7 @@ func TestLostLeaseSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	ignore := func(context.Context, time.Duration, bool) { t.Error("it made a call") }
-	if n, err := alert.Run(t.Context(), s.Store, l, s.webhook, ignore); n != 0 || !errors.Is(err, store.ErrLeaseLost) {
+	if n, err := alert.Run(t.Context(), s.Store, l, s.webhook, func(store.Address) bool { return false }, ignore); n != 0 || !errors.Is(err, store.ErrLeaseLost) {
 		t.Errorf("Run = %d, %v", n, err)
 	}
 	if err := alert.Beat(t.Context(), s.Store, l, s.webhook, ignore); !errors.Is(err, store.ErrLeaseLost) {
@@ -268,6 +270,57 @@ func TestRotationAndOwners(t *testing.T) {
 	s.apply("app", `{"environments":{"prod":{}},"secrets":{"nobody":{"rotate":"60d","owner":"sam"}}}`)
 	s.now = s.now.Add(day)
 	s.want("with an owner")
+}
+
+func TestRotationsByFob(t *testing.T) {
+	s := newSite(t, `{"environments":{"prod":{}},"secrets":{"key":{"rotate":"7d","owner":"platform"}}}`)
+	key, created, ctx := at("app", "key", "prod"), s.now, t.Context()
+	s.automatic = map[store.Address]bool{key: true}
+	s.put(key, "m4rker", time.Time{})
+	for _, wait := range []time.Duration{0, 6*day + time.Hour, 7*day + time.Hour} {
+		s.now = created.Add(wait)
+		s.want("before anything is wrong")
+	}
+	s.now = created.Add(8*day + time.Hour)
+	s.want("when Fob has not done it for a day", "app/key in prod was to be rotated on "+created.Add(7*day).UTC().Format(time.DateOnly)+". Owner: platform")
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`UPDATE secret_versions SET created_at = now() + interval '100 days'`)
+	s.want("when it is not due any more")
+
+	if _, err := s.StartRotation(ctx, nil, key, 0, "random", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.want("while it is rotated")
+	exec(`UPDATE rotations SET state = 'failed', reason = 'aborted', finished_at = now()`)
+	s.want("after an abort")
+	exec(`UPDATE rotations SET reason = 'created'`)
+	s.want("after a failure", "app/key in prod was not rotated, because the new credential did not work. The old one is still current, and Fob tries again a day later. Owner: platform")
+	s.now = s.now.Add(3 * day)
+	s.want("days after it")
+
+	if _, err := s.StartRotation(ctx, nil, key, 0, "random", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.want("while it is rotated again")
+	since := s.now
+	on := since.UTC().Format(time.DateOnly)
+	exec(`UPDATE rotations SET state = 'draining', failures = 9, failing_since = $1 WHERE number = 2`, since)
+	s.want("at the first failure")
+	for range 2 {
+		s.now = s.now.Add(day)
+		s.want("each day after it", "The rotation of app/key in prod tries in vain since "+on+" to go on. Both versions still work, and the new one is current: see the servers' log and `fob rotate --status`. Owner: platform")
+		s.want("the same day")
+	}
+	exec(`UPDATE rotations SET state = 'published', failures = 0, failing_since = NULL, backup_after = $1 WHERE number = 2`, since)
+	s.now = s.now.Add(day)
+	s.want("without backups", "The rotation of app/key in prod waits since "+on+" for a backup that has the new version. The old one still works: see the servers' log. Owner: platform")
+	exec(`UPDATE rotations SET state = 'done', finished_at = now()`)
+	s.want("at the end")
 }
 
 func TestSharedValueOnceADay(t *testing.T) {

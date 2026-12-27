@@ -380,8 +380,8 @@ func rollbackCommand() command {
 	return secretCommand(command{
 		name: "rollback", args: "<address>", summary: "Make an older version current again.",
 		about: `Write an older version of SECRET/ENV again as the newest one. Without --to, that
-is the one before the current version, or the last one if the secret was
-deleted. Nothing changes at the service the secret is for.`,
+is the last one before the current version that was not revoked, or the last one
+if the secret was deleted. Nothing changes at the service the secret is for.`,
 	}, false, func(fs *flag.FlagSet) func(context.Context, streams, *client.Client, store.Address, string) error {
 		to := fs.Int64("to", 0, "go back to version `n`")
 		expires := expiresFlag(fs)
@@ -393,7 +393,10 @@ deleted. Nothing changes at the service the secret is for.`,
 			number := *to
 			if number == 0 {
 				for _, v := range newestFirst(meta) {
-					if v.State != "destroyed" && (meta.Current == 0 || v.Number < meta.Current) {
+					// A rotation's version that never became current, or whose
+					// credential no longer works, is nothing to go back to.
+					usable := v.State != "destroyed" && v.State != "pending" && v.State != "revoked"
+					if usable && (meta.Current == 0 || v.Number < meta.Current) {
 						number = v.Number
 						break
 					}

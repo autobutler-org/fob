@@ -98,3 +98,28 @@ tests:
             exp_annotations:
               summary: Fob has never made a backup
               description: Set backup.bucket, or look for "the backup failed" in the logs. Remove this rule for a server with no real secrets.
+
+  - name: rotations
+    interval: 1m
+    input_series:
+      - {series: 'fob_rotation_lag_seconds{job="late"}', values: 0+60x400}
+      - {series: 'fob_rotation_lag_seconds{job="fine"}', values: 0+60x90 0x310}
+      - {series: 'fob_rotation_runs_total{job="late", fob_rotator="random", fob_rotation_result="failed"}', values: 0x100 1x300}
+      - {series: 'fob_rotation_runs_total{job="fine", fob_rotator="random", fob_rotation_result="aborted"}', values: 0x100 1x300}
+    alert_rule_test:
+      - {eval_time: 6h, alertname: FobRotationLate, exp_alerts: []}
+      - eval_time: 370m
+        alertname: FobRotationLate
+        exp_alerts:
+          - exp_labels: {job: late, severity: ticket}
+            exp_annotations:
+              summary: A rotation has waited for more than six hours
+              description: 'Look for "a rotation failed" and its error_type in the logs, and check that backups are made: an old credential is kept until one has the new.'
+      - {eval_time: 90m, alertname: FobRotationFailed, exp_alerts: []}
+      - eval_time: 110m
+        alertname: FobRotationFailed
+        exp_alerts:
+          - exp_labels: {job: late, fob_rotator: random, severity: ticket}
+            exp_annotations:
+              summary: Fob gave up on a rotation
+              description: The old credential is still current. Fob's own messages name the secret, if alerts.webhook is set.

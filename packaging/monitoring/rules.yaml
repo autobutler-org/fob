@@ -166,9 +166,24 @@ groups:
           description: "fob status shows which one. Fob's own messages name it too, if alerts.webhook is set."
       - alert: FobWorkOverdue
         expr: |
-          time() - max by (job, fob_work) (fob_scheduler_last_success_seconds{fob_work=~"alerts|expire-previews|seal-audit"}) > 900
+          time() - max by (job, fob_work) (fob_scheduler_last_success_seconds{fob_work=~"alerts|expire-previews|rotate|seal-audit"}) > 900
         for: 5m
         labels: {severity: ticket}
         annotations:
           summary: "No server has done this work for a quarter of an hour: {{ $labels.fob_work }}"
           description: "Look for \"background work failed\" with that word as work in the logs."
+      - alert: FobRotationLate
+        expr: |
+          max by (job) (fob_rotation_lag_seconds) > 6 * 3600
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: A rotation has waited for more than six hours
+          description: "Look for \"a rotation failed\" and its error_type in the logs, and check that backups are made: an old credential is kept until one has the new."
+      - alert: FobRotationFailed
+        expr: |
+          sum by (job, fob_rotator) (increase(fob_rotation_runs_total{fob_rotation_result="failed"}[1h])) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: Fob gave up on a rotation
+          description: "The old credential is still current. Fob's own messages name the secret, if alerts.webhook is set."

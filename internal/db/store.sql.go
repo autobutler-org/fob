@@ -108,16 +108,17 @@ func (q *Queries) InitStore(ctx context.Context, arg InitStoreParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const insertCurrentVersion = `-- name: InsertCurrentVersion :exec
+const insertVersion = `-- name: InsertVersion :exec
 INSERT INTO secret_versions (project, secret, environment, version, state, kek_id, wrapped_key, fields, field_count, created_at)
-VALUES ($1, $2, $3, $4, 'current', $5, $6, $7, $8::integer, coalesce($9::timestamptz, now()))
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::integer, coalesce($10::timestamptz, now()))
 `
 
-type InsertCurrentVersionParams struct {
+type InsertVersionParams struct {
 	Project     string
 	Secret      string
 	Environment string
 	Version     int64
+	State       string
 	KekID       string
 	WrappedKey  []byte
 	Fields      []byte
@@ -126,12 +127,13 @@ type InsertCurrentVersionParams struct {
 }
 
 // A copy passes created_at, since the value is as old as it was.
-func (q *Queries) InsertCurrentVersion(ctx context.Context, arg InsertCurrentVersionParams) error {
-	_, err := q.db.Exec(ctx, insertCurrentVersion,
+func (q *Queries) InsertVersion(ctx context.Context, arg InsertVersionParams) error {
+	_, err := q.db.Exec(ctx, insertVersion,
 		arg.Project,
 		arg.Secret,
 		arg.Environment,
 		arg.Version,
+		arg.State,
 		arg.KekID,
 		arg.WrappedKey,
 		arg.Fields,

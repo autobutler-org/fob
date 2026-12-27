@@ -36,6 +36,9 @@ backup:                            # default none; where the hourly backups go, 
 alerts:                            # default none; secrets that have the URLs to call, see observability.md
   webhook: fob/alerts-webhook/main
   heartbeat: fob/heartbeat-url/main
+rotators:                          # default none; who replaces a value that is older than its rotate, see rotation.md
+  quark/session-key/prod: {with: random, grace: 24h}
+  quark/payments/prod: {with: external}
 development: false                 # default; true allows a server with no recovery keys, for no real secrets
 roles:
   administrators: {people: [sam], accounts: true}
@@ -99,7 +102,7 @@ space of the database: **when an entry cannot be written, nothing is served.**
 | --- | --- |
 | `check` | Seeing that a secret exists, its history and its metadata, never a value |
 | `read` | `check`, and reading values |
-| `write` | `read`, and writing and deleting |
+| `write` | `read`, and writing, deleting, and starting or aborting a [rotation](rotation.md) |
 
 | `shape` | Allows, on the whole project |
 | --- | --- |
@@ -337,7 +340,8 @@ preview environment start over when it is deleted and made again.
 `GET` and `PUT` on `/v1/fob/projects/PROJECT/shape` read and apply a project's [shape](manifest.md), with the status of
 each secret by environment. `POST` on `.../shape/prune` deletes what is retired and no longer read. `GET` and `POST` on
 `/v1/fob/projects/PROJECT/environments`, and `DELETE` on `.../environments/NAME`, are for
-[preview environments](manifest.md#preview-environments). An old name of a renamed secret reads as the new one, and a
+[preview environments](manifest.md#preview-environments). `GET`, `POST` and `DELETE` on
+`/v1/fob/rotations/PROJECT/SECRET/ENV` show, start and abort a [rotation](rotation.md). An old name of a renamed secret reads as the new one, and a
 write to it gets a 422. A write that does not
 follow the shape gets a 422 that says what to do and never names the secret or repeats the value. **A project with no
 shape accepts no values**, so after an upgrade from a release without shapes, run `fob shape apply` for each project. What
@@ -356,8 +360,8 @@ Every value read is recorded with who read it, at most once a minute for each se
 not returned.
 
 Every server looks once a minute for work that is due: deleting preview environments whose time is up, the daily
-comparison of [protected values](manifest.md#the-same-value-in-two-environments), the hourly [backup](recovery.md), and
-[alerts and the heartbeat](observability.md#messages-about-secrets). No server is in charge. One of them claims each piece
+comparison of [protected values](manifest.md#the-same-value-in-two-environments), the hourly [backup](recovery.md),
+[rotations](rotation.md), and [alerts and the heartbeat](observability.md#messages-about-secrets). No server is in charge. One of them claims each piece
 in Postgres for a limited time, and if it dies another does the work when that time is over. A server that was paused for
 longer than that can save nothing afterwards.
 

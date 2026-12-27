@@ -29,6 +29,7 @@ import (
 	"github.com/autobutler-org/fob/internal/hybridtls"
 	"github.com/autobutler-org/fob/internal/password"
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
 	"github.com/autobutler-org/fob/internal/workload"
@@ -55,7 +56,9 @@ type Server struct {
 	telemetry *telemetry.Telemetry
 	backups   backups
 	alerts    alerts
-	stopping  atomic.Bool
+	// rotators is what the config says about each secret.
+	rotators map[store.Address]rotate.Settings
+	stopping atomic.Bool
 	// self is this server in the list of those that run.
 	self   store.Server
 	health health
@@ -101,7 +104,7 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 	if err != nil {
 		return err
 	}
-	st = st.CopyTo(func(e store.Entry) { tel.Unexported().Info("audit", "audit", e) })
+	st = st.CopyTo(copyAudit(tel))
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
@@ -124,8 +127,12 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 	if alerts.heartbeat, alerts.beats = cfg.Heartbeat(); !alerts.beats && !cfg.Development {
 		log.Warn("nobody is told when the servers stop doing their work: set alerts.heartbeat in the config")
 	}
+	rotators, err := cfg.Rotations()
+	if err != nil {
+		return err
+	}
 	s := &Server{
-		alerts:  alerts,
+		alerts: alerts, rotators: rotators,
 		backups: backups{enabled, bucket, recipients},
 		store:   st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
@@ -133,7 +140,7 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 		failures: make(chan struct{}, max(1, cfg.Database.Pool/4)),
 	}
 
-	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup), tel.WatchWork(store.WorkKinds(), s.lastWork), tel.WatchServers(s.countServers)); err != nil {
+	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup), tel.WatchWork(store.WorkKinds(), s.lastWork), tel.WatchServers(s.countServers), s.watchRotation()); err != nil {
 		return err
 	}
 	stopSealing, err := s.sealAudit(ctx, cfg, roots)
@@ -198,6 +205,11 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 	}
 	running.Wait()
 	return err
+}
+
+// copyAudit writes entries of the audit log to standard output too.
+func copyAudit(tel *telemetry.Telemetry) func(store.Entry) {
+	return func(e store.Entry) { tel.Unexported().Info("audit", "audit", e) }
 }
 
 func newHTTPServer(h http.Handler, log *slog.Logger) *http.Server {

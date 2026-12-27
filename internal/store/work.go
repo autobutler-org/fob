@@ -16,13 +16,14 @@ const (
 	WorkCompare   = "compare-values"
 	WorkBackup    = "backup"
 	WorkAlerts    = "alerts"
+	WorkRotate    = "rotate"
 	WorkHeartbeat = "heartbeat"
 	WorkSeal      = "seal-audit"
 )
 
 // WorkKinds lists every kind of work.
 func WorkKinds() []string {
-	return []string{WorkPreviews, WorkCompare, WorkBackup, WorkAlerts, WorkHeartbeat, WorkSeal}
+	return []string{WorkPreviews, WorkCompare, WorkBackup, WorkAlerts, WorkRotate, WorkHeartbeat, WorkSeal}
 }
 
 // ErrLeaseLost is returned to a server whose lease is over: another one may be

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/store"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
@@ -376,6 +377,7 @@ func TestCanaries(t *testing.T) {
 		Allow: append(slices.Clone(site.cfg.Roles["admin"].Allow), policy.Rule{Project: "*", Shape: policy.Full}, policy.Rule{Project: "*", Env: []string{"previews"}, Can: policy.Write}), Accounts: true,
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
+	site.cfg.Rotators = map[string]rotate.Settings{"canary-project/canary-secret/dev": {With: rotate.KindRandom, Alphabet: "canry-lphbet"}}
 	stored := site.withBackups(t, "canary-bucket", "canary-access-key", "canary-secret-key")
 	called := site.withAlerts(t, "canary-callee-path")
 	s := site.start(t)
@@ -408,7 +410,7 @@ func TestCanaries(t *testing.T) {
 		"preview-canary", "canary-source", "canary-ttl", "canary-renamed", "canary-excuse", "canary-issuer", w.github.URL, goodJWT, expiredJWT, otherJWT, unknownJWT, badJWT,
 		"canary-host", hostJWT, longJWT, w.web1.ID, site.cfg.Issuers["web1"].HostKey, "demo-web1",
 		"canary-value", "canary-field", "canary-unknown", "canary-url", "canary-secret", "canary-project", "canary-metadata", "canary-key", "canary-about", "canary-owner", "canary-environment", "canary-reason", "canary-commit", "canary-adder", "canary-identity", "canary-role",
-		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
+		"canry-lphbet", "canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
 		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
 		"canary-callee-path", "canary-callee-answer", "canary-hook-owner", called.URL, "calls/hook", "calls/beat",
@@ -561,6 +563,30 @@ func TestCanaries(t *testing.T) {
 	expect(400, checkRoute, token, `{"project":"canary-project","environment":"dev"}`)
 	expect(403, checkRoute, denied, good)
 	expect(200, applyRoute, token, good)
+	// A rotation that is aborted, and one that comes to its end.
+	const startRoute, showRoute, abortRoute = "POST /v1/fob/rotations/{project}/{secret}/{environment}", "GET /v1/fob/rotations/{project}/{secret}/{environment}", "DELETE /v1/fob/rotations/{project}/{secret}/{environment}"
+	turn := func() {
+		site.exec(t, `UPDATE jobs SET ran_at = 'epoch', leased_until = 'epoch' WHERE name = 'rotate'`)
+		site.exec(t, `UPDATE jobs SET ran_at = now() WHERE name = 'backup'`)
+		site.exec(t, `UPDATE rotations SET next_at = now(), drain_until = now()`)
+		background.workOnce(t.Context(), site.store, background.job(t, store.WorkRotate))
+	}
+	expect(200, write, token, good)
+	expect(200, startRoute, token, "")
+	expect(409, startRoute, token, "")
+	expect(409, write, token, good)
+	turn()
+	expect(200, showRoute, token, "")
+	expect(200, abortRoute, token, "")
+	expect(404, abortRoute, token, "")
+	turn()
+	expect(200, startRoute, token, "")
+	for range 3 {
+		turn()
+	}
+	if got := send(showRoute, token, ""); !strings.Contains(got.body, `"state":"done"`) {
+		t.Errorf("the rotation = %s\n%s", got.body, backgroundLog)
+	}
 	// Environments, a rename, a prune, and a value that two environments share.
 	const createRoute, pruneRoute = "POST /v1/fob/projects/{project}/environments", "POST /v1/fob/projects/{project}/shape/prune"
 	expect(200, write, token, good)
@@ -599,6 +625,8 @@ func TestCanaries(t *testing.T) {
 	s.call(t, "GET", "/v1/secret/data/canary-project/canary-secret/canary-path", token, "")
 
 	send("POST /v1/secret/data/{project}/{secret}/{environment}", token, good)
+	turn()
+	expect(200, startRoute, token, "")
 	for _, sql := range []string{
 		`UPDATE secret_versions SET fields = '\x00' WHERE state = 'current'`,
 		`UPDATE shapes SET shape = '\x00'`,
@@ -611,7 +639,11 @@ func TestCanaries(t *testing.T) {
 		if _, err := site.pool.Exec(t.Context(), sql); err != nil {
 			t.Fatal(err)
 		}
+		turn()
 		everyRoute(token, good)
+	}
+	if !strings.Contains(backgroundLog.String(), "a rotation failed and will be tried again") {
+		t.Errorf("no failed rotation in the log:\n%s", backgroundLog)
 	}
 	gate.set(true)
 	everyRoute(token, good)
@@ -666,7 +698,7 @@ func TestCanaries(t *testing.T) {
 		}
 	}
 	for _, metric := range []string{"fob.operations", "fob.operation.duration"} {
-		for _, operation := range []string{"shape", "environment"} {
+		for _, operation := range []string{"shape", "environment", "rotation"} {
 			if !c.saw(metric, "fob.operation", operation) {
 				t.Errorf("%s has no operation %s", metric, operation)
 			}

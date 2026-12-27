@@ -337,6 +337,45 @@ func (c *Client) Delete(ctx context.Context, a store.Address, destroy bool) erro
 	return c.Do(ctx, http.MethodDelete, path, nil, nil)
 }
 
+// Rotation is one replacement of a credential. Times are empty until known.
+type Rotation struct {
+	Number     int64  `json:"number"`
+	Rotator    string `json:"rotator"`
+	State      string `json:"state"`
+	Reason     string `json:"reason"`
+	Old        int64  `json:"old_version"`
+	New        int64  `json:"new_version"`
+	Failures   int    `json:"failures"`
+	Revoking   bool   `json:"revoking"`
+	StartedAt  string `json:"started_at"`
+	DrainUntil string `json:"drain_until"`
+	NextAt     string `json:"next_at"`
+	FinishedAt string `json:"finished_at"`
+}
+
+// StartRotation begins to replace the credential in a.
+func (c *Client) StartRotation(ctx context.Context, a store.Address) (Rotation, error) {
+	return c.rotation(ctx, http.MethodPost, a)
+}
+
+// Rotation returns the last rotation of a.
+func (c *Client) Rotation(ctx context.Context, a store.Address) (Rotation, error) {
+	return c.rotation(ctx, http.MethodGet, a)
+}
+
+// AbortRotation goes back to the version before the rotation in progress.
+func (c *Client) AbortRotation(ctx context.Context, a store.Address) (Rotation, error) {
+	return c.rotation(ctx, http.MethodDelete, a)
+}
+
+func (c *Client) rotation(ctx context.Context, method string, a store.Address) (Rotation, error) {
+	var out struct {
+		Data Rotation `json:"data"`
+	}
+	err := c.Do(ctx, method, "/v1/fob/rotations/"+escape(a), nil, &out)
+	return out.Data, err
+}
+
 // List returns the "secret/environment" names in a project that the caller may
 // check.
 func (c *Client) List(ctx context.Context, project string) ([]string, error) {
