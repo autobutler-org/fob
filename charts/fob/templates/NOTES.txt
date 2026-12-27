@@ -1,0 +1,7 @@
+Fob {{ .Chart.AppVersion }} listens on port {{ .Values.service.port }} of the service {{ include "fob.name" . }}. TLS ends inside Fob.
+
+Check it:
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --logs
+
+Create the first administrator, who must be in a role with accounts: true:
+  kubectl exec --namespace {{ .Release.Namespace }} deploy/{{ include "fob.name" . }} -- fob admin bootstrap USERNAME

@@ -1,0 +1,43 @@
+[Unit]
+Description=Create or update Fob's database
+Documentation=https://github.com/autobutler-org/fob/blob/main/docs/linux.md
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+# Start it by hand, before the first start of fob.service and before the restart
+# of an upgrade. Only this has the URL of the role that owns the tables.
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'FOB_DATABASE_URL="$(cat "$CREDENTIALS_DIRECTORY/owner-database-url")" exec /usr/local/bin/fob migrate --server-role fob_server'
+ExecStart=/bin/sh -c 'FOB_DATABASE_URL="$(cat "$CREDENTIALS_DIRECTORY/owner-database-url")" exec /usr/local/bin/fob keys init --root-key-group-readable --root-key-file "$CREDENTIALS_DIRECTORY/root.key"'
+
+LoadCredentialEncrypted=root.key:/etc/fob/credentials/root.key
+LoadCredentialEncrypted=owner-database-url:/etc/fob/credentials/owner-database-url
+
+DynamicUser=yes
+UMask=0077
+LimitCORE=0
+MemorySwapMax=0
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

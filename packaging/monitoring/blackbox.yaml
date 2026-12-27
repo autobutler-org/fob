@@ -1,0 +1,11 @@
+# The outside probe: blackbox exporter 0.27 or newer, which can do the hybrid key
+# exchange that Fob asks for. Run it somewhere else than Fob.
+modules:
+  fob:
+    prober: http
+    timeout: 5s
+    http:
+      fail_if_not_ssl: true
+      follow_redirects: false
+      valid_status_codes: [200]
+      # With a private authority, add: tls_config: {ca_file: /etc/blackbox/ca.crt}

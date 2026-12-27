@@ -7,6 +7,7 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,9 @@ type Config struct {
 	// Projects are shorthand. Parse adds the roles they stand for to Roles.
 	Projects map[string]Project     `yaml:"projects"`
 	Roles    map[string]policy.Role `yaml:"roles"`
+	// Digest stands for the file's content, so that servers can tell that
+	// theirs differ. Load sets it.
+	Digest string `yaml:"-"`
 }
 
 // TLS names the server's certificate and key files. They are read again when
@@ -189,6 +193,7 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("fix %s:\n%w", path, err)
 	}
+	cfg.Digest = fmt.Sprintf("%x", sha256.Sum256(raw))
 	return cfg, nil
 }
 

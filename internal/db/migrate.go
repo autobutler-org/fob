@@ -94,8 +94,9 @@ func migrateTo(ctx context.Context, tx pgx.Tx, target int) (applied, version int
 }
 
 // CheckSchema returns ErrSchemaOld when a migration in this binary has not
-// been applied. A newer schema is accepted, so servers of the previous release
-// can restart while a new one rolls out.
+// been applied, and ErrSchemaNew when a later one has removed something that
+// this binary needs. Any other newer schema is accepted, so servers of the
+// previous release can restart while a new one rolls out.
 func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	files, err := migrations()
 	if err != nil {
@@ -112,6 +113,15 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if version < len(files) {
 		return fmt.Errorf("at version %d of %d: %w", version, len(files), ErrSchemaOld)
+	}
+	if version > len(files) {
+		oldest, err := New(pool).ReadOldestServer(ctx)
+		if err != nil {
+			return fmt.Errorf("read which servers the schema supports: %w", err)
+		}
+		if int(oldest) > len(files) {
+			return fmt.Errorf("at version %d, and this fob knows %d: %w", version, len(files), ErrSchemaNew)
+		}
 	}
 	return nil
 }

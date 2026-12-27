@@ -56,7 +56,9 @@ type Server struct {
 	backups   backups
 	alerts    alerts
 	stopping  atomic.Bool
-	health    health
+	// self is this server in the list of those that run.
+	self   store.Server
+	health health
 	// failures has room for the entries of failed requests that may be written at
 	// a time, so that a flood of them leaves connections for the others.
 	failures chan struct{}
@@ -64,14 +66,14 @@ type Server struct {
 
 // Run serves the API and the metrics as cfg says until ctx ends, then lets
 // the requests in progress finish. It calls ready with the API's address once
-// it listens.
-func Run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, ready func(net.Addr)) error {
-	return run(ctx, cfg, tel, password.New(password.Standard, tel.HashWait), nil, ready)
+// it listens. version is the release that this binary is.
+func Run(ctx context.Context, cfg config.Config, version string, tel *telemetry.Telemetry, ready func(net.Addr)) error {
+	return run(ctx, cfg, version, tel, password.New(password.Standard, tel.HashWait), nil, ready)
 }
 
 // run is Run with the parts that tests replace. issuers is how to reach the
 // issuers of workload tokens, nil for the default.
-func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hasher *password.Hasher, issuers http.RoundTripper, ready func(net.Addr)) (err error) {
+func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.Telemetry, hasher *password.Hasher, issuers http.RoundTripper, ready func(net.Addr)) (err error) {
 	log := tel.Logger()
 	var pool *pgxpool.Pool
 	defer func() {
@@ -127,10 +129,11 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 		backups: backups{enabled, bucket, recipients},
 		store:   st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
+		self:     store.NewServer(version, cfg.Digest),
 		failures: make(chan struct{}, max(1, cfg.Database.Pool/4)),
 	}
 
-	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup), tel.WatchWork(store.WorkKinds(), s.lastWork)); err != nil {
+	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup), tel.WatchWork(store.WorkKinds(), s.lastWork), tel.WatchServers(s.countServers)); err != nil {
 		return err
 	}
 	stopSealing, err := s.sealAudit(ctx, cfg, roots)
@@ -173,6 +176,9 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	var running sync.WaitGroup
 	running.Go(func() { failed <- servers[0].ServeTLS(api, "", "") })
 	running.Go(func() { failed <- servers[1].Serve(metrics) })
+	beating, stopBeating := context.WithCancel(ctx)
+	defer stopBeating()
+	running.Go(func() { s.present(beating, log) })
 	log.Info("serving", "address", api.Addr().String(), "metrics_address", metrics.Addr().String())
 	ready(api.Addr())
 
@@ -183,6 +189,7 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 		err = fmt.Errorf("serve: %w", err)
 	}
 	s.stopping.Store(true)
+	stopBeating()
 	stopWork()
 	drain, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
 	defer cancel()

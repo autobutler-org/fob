@@ -80,6 +80,8 @@ uploads nothing. Both leave an entry in the audit log; the hourly ones do not.
 
 ## Restore
 
+[from-nothing.md](from-nothing.md) has the whole way back on a new machine. These are the steps in general.
+
 You need the backup file, one recovery key, an **empty** Postgres database, and a `fob` that is not older than the one that made
 the backup. There must be no server running on the new database, and `fob migrate` must not have run on it.
 
@@ -132,7 +134,7 @@ unzip backup.zip
 | `tables/NAME.copy` | The rows of a table, as Postgres's `COPY ... WITH (HEADER)` writes them |
 
 Names, dates and the audit log are plain text there. Values are still encrypted, under the root key beside them:
-[keys.md](keys.md) and `internal/envelope` say how. Sessions, failed logins and leases are left out.
+[keys.md](keys.md) and `internal/envelope` say how. Sessions, failed logins, leases and the list of servers are left out.
 
 ## Replace a recovery key
 

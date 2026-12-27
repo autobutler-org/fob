@@ -48,7 +48,7 @@ docs/server.md describes the config file and docs/observability.md the signals.`
 				if err != nil {
 					return fail(s, "serve", err)
 				}
-				if err := server.Run(ctx, cfg, tel, func(net.Addr) {}); err != nil {
+				if err := server.Run(ctx, cfg, version, tel, func(net.Addr) {}); err != nil {
 					return fail(s, "serve", err)
 				}
 				return 0

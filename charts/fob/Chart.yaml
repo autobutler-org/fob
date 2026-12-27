@@ -1,0 +1,11 @@
+apiVersion: v2
+name: fob
+description: Fob, a small self-hosted secret store
+type: application
+# The release workflow sets both to the release's version.
+version: 0.0.0
+appVersion: 0.0.0
+# Older kubelets cannot do the key exchange that Fob asks of their probes.
+kubeVersion: ">=1.33.0-0"
+home: https://github.com/autobutler-org/fob
+sources: [https://github.com/autobutler-org/fob]
