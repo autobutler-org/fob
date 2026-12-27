@@ -105,6 +105,9 @@ func (s *Store) issueSetupCode(ctx context.Context, username string, first func(
 
 // DisableAccount ends an account for good, with its sessions.
 func (s *Store) DisableAccount(ctx context.Context, username string) error {
+	if !ValidName(username) {
+		return fmt.Errorf("disable the account: %w", ErrNotFound)
+	}
 	err := s.inAccounts(ctx, func(q *db.Queries, _ kek, _ hashes) error {
 		n, err := q.DisableAccount(ctx, username)
 		if err != nil {
@@ -261,6 +264,9 @@ func (s *Store) Setup(ctx context.Context, username string, code, hash redact.Va
 
 // EndSessionsOf ends every session of a person and returns how many.
 func (s *Store) EndSessionsOf(ctx context.Context, username string) (int64, error) {
+	if !ValidName(username) {
+		return 0, nil
+	}
 	n, err := s.queries().DeleteSessionsOf(ctx, db.DeleteSessionsOfParams{Method: MethodPassword, Identity: username})
 	if err != nil {
 		return 0, fmt.Errorf("end sessions: %w", err)
@@ -307,6 +313,9 @@ func setPassword(ctx context.Context, q *db.Queries, k kek, username string, rev
 }
 
 func lockAccount(ctx context.Context, q *db.Queries, username string) (db.LockAccountRow, error) {
+	if !ValidName(username) {
+		return db.LockAccountRow{}, ErrNotFound
+	}
 	row, err := q.LockAccount(ctx, username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, ErrNotFound

@@ -107,6 +107,9 @@ func (s *Store) Authenticate(ctx context.Context, token redact.Value) (Session, 
 
 // EndSession revokes one session.
 func (s *Store) EndSession(ctx context.Context, id string) error {
+	if !ValidName(id) {
+		return ErrNoSession
+	}
 	n, err := s.queries().DeleteSession(ctx, id)
 	if err != nil {
 		return fmt.Errorf("end session: %w", err)

@@ -50,7 +50,7 @@ compose.yaml        the development Postgres, on loopback
 e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/deploy
 docs/               postgres.md (setting up a Postgres credential for rotation; tests run its SQL); manifest.md (fob.yaml, the shape, status, checks, deployment files, deploy order and previews); audit.md (what the audit log records, detects and does not); keys.md (the key hierarchy and how to change keys); recovery.md (backups, recovery keys and restoring); rotation.md (the states of a rotation, and writing an external one); linux.md, digitalocean.md and from-nothing.md (guides; packaging/systemd/test.sh runs the `sh` blocks of the first and the last); server.md (config, roles, API); observability.md (every
                     metric, checked by a test); design.md points to the design
-.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-deploy, make check, govulncheck, packaging, kind, systemd), release.yml (on a tag: binaries, image, chart and their attestations), pr-title.yml (title and
+.github/workflows/  ci.yml (build for every target, race tests, test-db on Postgres 17 and 18, test-restore, test-dotenv, test-deploy, make check, govulncheck, packaging, kind, systemd), fuzz.yml (every Sunday: `make test/fuzz`, ten minutes for each target), release.yml (on a tag: binaries, image, chart and their attestations), pr-title.yml (title and
                     attribution; re-runs on edits), auto-assign-author.yml
 ```
 
@@ -137,6 +137,11 @@ the standard `testing` package only.
 
 `make test/dotenv` checks `.env` files with the programs and libraries that read them. Without it, only the readers that
 are installed run.
+
+`make test/fuzz` fuzzes the parsers of untrusted input: manifests, the server config, shapes, tokens, and the API's
+requests and answers (`fuzz_test.go` in each package). `make test` runs only their seeds, and those of the API's requests
+and of session tokens need Postgres. Give a new parser a target; `fuzz.yml` finds it. Commit an input that failed, from
+`testdata/fuzz`, with the fix.
 
 `make test/restore` restores a backup in a container without a network.
 

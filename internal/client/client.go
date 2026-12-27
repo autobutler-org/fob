@@ -32,6 +32,9 @@ const (
 	// retryFor is how long a request is tried again while the server says it
 	// is unavailable.
 	retryFor = 30 * time.Second
+	// maxWait is the most seconds that Retry-After counts for. A number too
+	// large for a time.Duration would become a wait below zero.
+	maxWait = 3600
 	// reconnectFor is how long a request is tried again while no server takes or
 	// finishes it, as when one is replaced or was killed.
 	reconnectFor = 6 * time.Second
@@ -216,7 +219,7 @@ func (c *Client) once(ctx context.Context, method, path string, body []byte, out
 			message = failed.Errors[0]
 		}
 		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return time.Duration(max(1, seconds)) * time.Second, &Error{resp.StatusCode, message}
+		return time.Duration(min(max(1, seconds), maxWait)) * time.Second, &Error{resp.StatusCode, message}
 	}
 	if out != nil && json.Unmarshal(raw, out) != nil {
 		return 0, fmt.Errorf("%s did not answer as a Fob server does: check FOB_SERVER", c.origin)

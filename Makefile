@@ -141,6 +141,28 @@ test/race: ## Run the tests with the race detector
 test/db: ## Run every test, the database tests included, against Postgres (start it with make serve/postgres)
 	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' $(GO) test -race -count=1 ./...
 
+FUZZTIME ?= 10m
+
+# Finds the targets itself, so a new one cannot be forgotten. go test fuzzes one
+# at a time. A failure does not stop the rest. Without a limit, go test spends most
+# of the time on making inputs shorter; and more workers than four want more
+# connections than Postgres has.
+.PHONY: test/fuzz
+test/fuzz: ## Fuzz every target for FUZZTIME=10m each, against Postgres (start it with make serve/postgres)
+	export FOB_DATABASE_URL='$(TEST_DATABASE_URL)'
+	targets="$$(grep -rEo '^func Fuzz[A-Za-z0-9_]+' --include='*_test.go' cmd internal)"
+	failed=()
+	while IFS=: read -r file name; do
+		name="$${name#func }"
+		echo "== $$name in $${file%/*}"
+		$(GO) test -run '^$$' -fuzz "^$$name\$$" -fuzztime '$(FUZZTIME)' -fuzzminimizetime 100x -parallel 4 "./$${file%/*}" </dev/null || failed+=("$${file%/*} $$name")
+	done <<<"$$targets"
+	if [[ $${#failed[@]} -gt 0 ]]; then
+		printf 'Failed: %s\n' "$${failed[@]}"
+		echo "An input that failed is in testdata/fuzz of its package. Fix the bug, and commit the file with it."
+		exit 1
+	fi
+
 DOTENV_READERS := $(CURDIR)/build/dotenv-readers
 
 .PHONY: test/dotenv

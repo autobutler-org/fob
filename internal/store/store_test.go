@@ -29,7 +29,7 @@ var (
 	prod = store.Address{Project: "quark", Secret: "db", Environment: "prod"}
 )
 
-func newRoot(t *testing.T) envelope.RootKey {
+func newRoot(t testing.TB) envelope.RootKey {
 	t.Helper()
 	root, err := envelope.CreateRootKey(filepath.Join(t.TempDir(), "root.key"))
 	if err != nil {
@@ -40,7 +40,7 @@ func newRoot(t *testing.T) envelope.RootKey {
 
 // newStore returns an initialized store, its root key, and the database URL
 // and pool, for opening more servers on it.
-func newStore(t *testing.T) (*store.Store, envelope.RootKey, string, *pgxpool.Pool) {
+func newStore(t testing.TB) (*store.Store, envelope.RootKey, string, *pgxpool.Pool) {
 	t.Helper()
 	databaseURL, root := dbtest.Migrated(t), newRoot(t)
 	pool := dbtest.OpenPool(t, databaseURL)
@@ -55,7 +55,7 @@ func newStore(t *testing.T) (*store.Store, envelope.RootKey, string, *pgxpool.Po
 
 // declare registers secrets in dev and prod that have every field the tests
 // use.
-func declare(t *testing.T, s *store.Store, project string, secrets ...string) {
+func declare(t testing.TB, s *store.Store, project string, secrets ...string) {
 	t.Helper()
 	d := shape.Shape{Environments: map[string]shape.Environment{"dev": {}, "prod": {}}, Secrets: map[string]shape.Secret{}}
 	for _, name := range secrets {
@@ -67,7 +67,7 @@ func declare(t *testing.T, s *store.Store, project string, secrets ...string) {
 }
 
 // openStore opens a server of its own on databaseURL.
-func openStore(t *testing.T, databaseURL string, roots ...envelope.RootKey) *store.Store {
+func openStore(t testing.TB, databaseURL string, roots ...envelope.RootKey) *store.Store {
 	t.Helper()
 	s, err := store.Open(t.Context(), dbtest.OpenPool(t, databaseURL), roots...)
 	if err != nil {

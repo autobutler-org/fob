@@ -45,7 +45,7 @@ type site struct {
 	hashes      atomic.Int64      // that any of the servers were asked for
 }
 
-func newSite(t *testing.T) *site {
+func newSite(t testing.TB) *site {
 	t.Helper()
 	dir, databaseURL := t.TempDir(), dbtest.Migrated(t)
 	root, err := envelope.CreateRootKey(filepath.Join(dir, "root.key"))
@@ -89,7 +89,7 @@ func newSite(t *testing.T) *site {
 	return s
 }
 
-func (s *site) useDatabase(t *testing.T, databaseURL string) {
+func (s *site) useDatabase(t testing.TB, databaseURL string) {
 	t.Helper()
 	if err := os.WriteFile(s.cfg.Database.URLFile, []byte(databaseURL+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func (s *site) useDatabase(t *testing.T, databaseURL string) {
 }
 
 // trust returns a client that accepts the certificate in the file at cert.
-func trust(t *testing.T, cert string) *http.Client {
+func trust(t testing.TB, cert string) *http.Client {
 	t.Helper()
 	pem, err := os.ReadFile(cert)
 	if err != nil {
@@ -111,7 +111,7 @@ func trust(t *testing.T, cert string) *http.Client {
 	return &http.Client{Transport: transport, Timeout: 30 * time.Second}
 }
 
-func (s *site) token(t *testing.T, role string) string {
+func (s *site) token(t testing.TB, role string) string {
 	t.Helper()
 	token, _, err := s.store.NewSession(t.Context(), "admin", "tester", role, time.Hour)
 	if err != nil {
@@ -131,7 +131,7 @@ type running struct {
 	stop func() error
 }
 
-func (s *site) start(t *testing.T) *running {
+func (s *site) start(t testing.TB) *running {
 	t.Helper()
 	log := new(syncBuffer)
 	tel, err := telemetry.New(t.Context(), "test", log)
