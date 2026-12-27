@@ -28,6 +28,7 @@ recovery key that starts with `AGE-SECRET-KEY-PQ-1` at `/dev/shm/recovery.txt`. 
 written to the disk.
 
 ```sh
+chmod 644 /etc/fob/config.yaml   # the service's user has to read it, and it has no secrets
 umask 077
 FOB_DATABASE_URL="postgres://fob:$owner_password@127.0.0.1/fob?sslmode=disable" \
   fob restore --identity /dev/shm/recovery.txt --root-key-file /dev/shm/root.key /dev/shm/backup.age
