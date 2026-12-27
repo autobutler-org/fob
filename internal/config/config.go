@@ -112,6 +112,7 @@ func (c Config) Heartbeat() (store.Address, bool) { return store.ParseAddress(c.
 func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 	all := make(map[store.Address]rotate.Settings, len(c.Rotators))
 	var errs []error
+	taken := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(c.Rotators)) {
 		a, ok := store.ParseAddress(name)
 		settings, err := c.Rotators[name].Complete()
@@ -120,6 +121,17 @@ func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 			err = errors.Join(errors.New("name the secret as PROJECT/SECRET/ENV"), err)
 		case shape.IsPreview(a.Environment):
 			err = errors.Join(errors.New("nothing is rotated in a preview environment"), err)
+		case settings.Admin == name:
+			err = errors.Join(errors.New("admin: name another secret: this one cannot change its own password"), err)
+		}
+		if settings.With == rotate.KindPostgres {
+			for _, role := range settings.Roles {
+				at := settings.Admin + " " + role
+				if other, ok := taken[at]; ok {
+					err = errors.Join(err, fmt.Errorf("roles: %s is one of the roles of %s already: give each secret two of its own", role, other))
+				}
+				taken[at] = name
+			}
 		}
 		if settings.Automatic() {
 			settings.NeedsBackup = c.Backup.Bucket != nil

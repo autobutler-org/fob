@@ -25,6 +25,17 @@ func RoomForServers(ctx context.Context, pool *pgxpool.Pool) (room int, err erro
 	return room, nil
 }
 
+// HoldsStore reports whether the database that conn is on has the tables of a Fob
+// store, in any schema.
+func HoldsStore(ctx context.Context, conn *pgx.Conn) (holds bool, err error) {
+	err = conn.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_class WHERE relname IN ('audit_entries', 'secret_versions', 'schema_migrations') AND relkind = 'r'
+		GROUP BY relnamespace HAVING count(*) = 3)`).Scan(&holds)
+	if err != nil {
+		return false, fmt.Errorf("look for the tables of a store: %w", err)
+	}
+	return holds, nil
+}
+
 // Neighbors lists what else the Postgres server holds: other databases, and the
 // tables in this one that belong to no Fob store. Those that Postgres and
 // DigitalOcean make by themselves are left out.

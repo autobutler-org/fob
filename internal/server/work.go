@@ -166,9 +166,13 @@ func workError(ctx context.Context, err error) string {
 		{alert.ErrNoAddress, "alerts_address"},
 		{backup.ErrStorage, "storage"},
 		{rotate.ErrToken, "rotator_token"},
-		{rotate.ErrCall, "rotator"},
 		{rotate.ErrNoRotator, "no_rotator"},
 		{rotate.ErrUnsuitable, "unsuitable"},
+		{rotate.ErrInUse, "in_use"},
+		{rotate.ErrAdmin, "rotator_admin"},
+		{rotate.ErrPrivileges, "rotator_privileges"},
+		{rotate.ErrOwnStore, "own_store"},
+		{rotate.ErrCall, "rotator"}, // after those that it can wrap
 		{backup.ErrNoCredentials, "storage_credentials"},
 		{db.ErrSchemaNew, "schema_newer"},
 	} {

@@ -144,6 +144,16 @@ func parseURL(databaseURL, from string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// ConnConfig parses the URL of another database than Fob's own, under the same
+// rules. from says where the URL came from.
+func ConnConfig(databaseURL, from string) (*pgx.ConnConfig, error) {
+	cfg, err := parseURL(databaseURL, from)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.ConnConfig, nil
+}
+
 // Loopback reports whether host is this machine.
 func Loopback(host string) bool {
 	ip := net.ParseIP(host)

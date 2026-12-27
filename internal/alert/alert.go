@@ -26,7 +26,7 @@ const (
 	// have no owner. Those about a deadline have the kind of the deadline.
 	kindNoOwner = "no-owner"
 	// These are about rotations that the servers do.
-	kindFailed, kindStuck = "rotation-failed", "rotation-stuck"
+	kindFailed, kindStuck, kindInUse = "rotation-failed", "rotation-stuck", "rotation-in-use"
 	// perMessage is the most alerts in one message.
 	perMessage = 50
 	// ownerLength is the most characters of an owner in one.
@@ -132,7 +132,8 @@ func plan(shapes map[string]store.Shape, last []store.Alert, rotations map[store
 }
 
 // trouble returns what to say about a rotation that failed, once, or that has not
-// got on for a day, once a day. Its version is the number of the rotation.
+// got on for a day, once a day. One that cannot revoke the old credential because
+// it is in use is told about at once, since only people can end that. Its version is the number of the rotation.
 func trouble(r store.Rotation, now time.Time) (text string, a store.Alert, ok bool) {
 	a = store.Alert{Address: r.Address, Version: r.Number}
 	since := r.FailingSince
@@ -140,6 +141,10 @@ func trouble(r store.Rotation, now time.Time) (text string, a store.Alert, ok bo
 		since = r.BackupAfter
 	}
 	switch {
+	case r.State == store.RotationDraining && r.Reason == store.ReasonInUse:
+		a.Kind, a.Stage = kindInUse, -int(now.Sub(since)/day)
+		return fmt.Sprintf("The rotation of %s in %s waits since %s, because something is still connected with the old credential. It was not disabled, and the new one is current: restart whatever still uses the old one.",
+			name(r.Address), r.Environment, date(since)), a, true
 	case !r.Finished() && !since.IsZero() && now.Sub(since) >= day:
 		a.Kind, a.Stage = kindStuck, -int(now.Sub(since)/day)
 		what := "tries in vain since %s to go on. Both versions still work, and the new one is current: see the servers' log and `fob rotate --status`."

@@ -68,7 +68,7 @@ func (s *Server) abortRotation(req *http.Request, who caller) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := who.store.AbortRotation(req.Context(), a)
+	r, err := rotate.Abort(req.Context(), who.store, a)
 	return describeRotation(who, r, err)
 }
 

@@ -56,8 +56,13 @@ const (
 	RotationFailed RotationState = "failed"
 )
 
-// ReasonAborted is the Reason of a rotation that a person ended.
-const ReasonAborted = "aborted"
+const (
+	// ReasonAborted is the Reason of a rotation that a person ended.
+	ReasonAborted = "aborted"
+	// ReasonInUse is that of one that waits, because someone still uses the
+	// credential that it is about to touch.
+	ReasonInUse = "in-use"
+)
 
 const (
 	// giveUpAfter is how long a rotation is tried before it fails. After it has
@@ -85,7 +90,8 @@ type Rotation struct {
 	Old, New int64
 	// Revoking is set for good before the old credential is first revoked.
 	Revoking bool
-	// Reason is why it failed: ReasonAborted, or the state in which it did.
+	// Reason is why it failed: ReasonAborted, or the state in which it did. Until
+	// then it is empty, or ReasonInUse if that is why the last try did not work.
 	Reason string
 	// Failures counts the tries in this state that failed, the first of them at
 	// FailingSince.
@@ -93,7 +99,8 @@ type Rotation struct {
 	FailingSince time.Time
 	StartedAt    time.Time
 	// BackupAfter is after the new version was committed, and DrainUntil the end
-	// of the grace period. Both are zero until known, like FinishedAt.
+	// of the grace period: that of the old credential, or of the new one after an
+	// abort. Both are zero until known, like FinishedAt.
 	BackupAfter, DrainUntil time.Time
 	NextAt                  time.Time
 	FinishedAt              time.Time
@@ -304,6 +311,9 @@ func (s *Store) change(ctx context.Context, l *Lease, r Rotation, f func(context
 		}
 		if next.State != before.State {
 			next.Failures, next.FailingSince = 0, time.Time{}
+			if next.State != RotationFailed {
+				next.Reason = ""
+			}
 		}
 		if saved, err = next.save(ctx, q, k); err != nil {
 			return nil, err
@@ -457,7 +467,7 @@ func (s *Store) BeginRevoking(ctx context.Context, l Lease, r Rotation) (Rotatio
 		if tx.now.Before(r.DrainUntil) {
 			return ErrRotationChanged
 		}
-		r.Revoking = true
+		r.Revoking, r.Reason = true, ""
 		return nil
 	})
 }
@@ -481,14 +491,17 @@ func (s *Store) FinishRotation(ctx context.Context, l Lease, r Rotation) (Rotati
 
 // RetryRotation records that the work of r's state failed, and when to try again.
 // If that has gone on for a day and the new version is not published, the rotation
-// fails.
-func (s *Store) RetryRotation(ctx context.Context, l Lease, r Rotation) (Rotation, error) {
+// fails. reason is ReasonInUse or empty.
+func (s *Store) RetryRotation(ctx context.Context, l Lease, r Rotation, reason string) (Rotation, error) {
 	return s.change(ctx, &l, r, func(ctx context.Context, tx rotationTx, r *Rotation) error {
 		if r.FailingSince.IsZero() {
 			r.FailingSince = tx.now
 		}
 		if !r.Published() && r.State != RotationFailed && tx.now.Sub(r.FailingSince) >= giveUpAfter {
 			return tx.fail(ctx, r, string(r.State))
+		}
+		if r.State != RotationFailed {
+			r.Reason = reason
 		}
 		r.NextAt = tx.now.Add(min(lastRetry, firstRetry<<min(r.Failures, 10)))
 		r.Failures++
@@ -519,8 +532,9 @@ func (tx rotationTx) fail(ctx context.Context, r *Rotation, reason string) error
 }
 
 // AbortRotation goes back to the old version, unless the old credential is being
-// revoked already.
-func (s *Store) AbortRotation(ctx context.Context, a Address) (Rotation, error) {
+// revoked already. If the new one was current, it is removed after grace, because
+// someone may have it.
+func (s *Store) AbortRotation(ctx context.Context, a Address, grace time.Duration) (Rotation, error) {
 	r, err := s.LastRotation(ctx, a)
 	if errors.Is(err, ErrNotFound) {
 		err = ErrNoRotation
@@ -539,8 +553,13 @@ func (s *Store) AbortRotation(ctx context.Context, a Address) (Rotation, error) 
 		case r.Revoking:
 			return ErrRevoking
 		}
+		published := r.Published()
 		if err := tx.fail(ctx, &r, ReasonAborted); err != nil {
 			return err
+		}
+		if published {
+			r.DrainUntil = tx.now.Add(grace)
+			r.NextAt = r.DrainUntil
 		}
 		r.Failures, r.FailingSince = 0, time.Time{}
 		saved, err = r.save(ctx, q, k)

@@ -199,6 +199,12 @@ func (s spaces) reach(ctx context.Context, region, path string, login Fields) er
 	return err
 }
 
+// Enable has nothing to do: a key works once it is made.
+func (spaces) Enable(context.Context, Job, Fields) error { return nil }
+
+// Unused cannot tell: the API does not say who uses a key.
+func (spaces) Unused(context.Context, Job) error { return nil }
+
 func (s spaces) Revoke(ctx context.Context, j Job) error {
 	id, ok := keyID(j.Old)
 	if !ok {

@@ -6,8 +6,9 @@ usage: fob doctor [flags]
 Check that the server answers and that your login works. With --config, check a
 server's own setup where it runs: its config, certificate, root key, database
 schema, that it can get the keys of each issuer, that the servers which run now
-agree with each other, that Postgres has room for their connections, the clock
-and the age of the last backup. It exits 1 if anything needs fixing.
+agree with each other, that Postgres has room for their connections, the clock,
+the age of the last backup, and the roles of each Postgres credential that the
+servers rotate. It exits 1 if anything needs fixing.
 
 With --roles, print every role in the server config, with the ones its projects
 stand for.
