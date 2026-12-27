@@ -1,11 +1,15 @@
 package server
 
 import (
+	"net/http"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/rotate"
+	"github.com/autobutler-org/fob/internal/rotate/rotatetest"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 )
@@ -160,4 +164,36 @@ func (s *site) declare(t *testing.T, secret shape.Secret) {
 	if _, err := s.store.ApplyShape(t.Context(), "demo", declared.Normalize(), "", true); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// withSpaces adds an access key of DigitalOcean, and a rotator for it.
+func (s *site) withSpaces(t *testing.T) *rotatetest.DigitalOcean {
+	t.Helper()
+	cloud := &rotatetest.DigitalOcean{Token: "canary-api-token", Prefix: "canary-new-", Next: s.outside}
+	if cloud.Next == nil {
+		cloud.Next = http.DefaultTransport
+	}
+	s.outside = cloud
+	cloud.Add(rotatetest.Key{Name: "made by hand", ID: "canary-old-key", Secret: "canary-old-half"})
+	declared := shape.Shape{Environments: map[string]shape.Environment{"dev": {}}, Secrets: map[string]shape.Secret{
+		"canary-token": {}, "canary-spaces": {Fields: map[string]shape.Type{"access_key_id": shape.String, "secret_access_key": shape.String}},
+	}}
+	if _, err := s.store.ApplyShape(t.Context(), "canary-cloud", declared.Normalize(), "", true); err != nil {
+		t.Fatal(err)
+	}
+	for name, fields := range map[string]map[string]string{
+		"canary-token": {"value": cloud.Token}, "canary-spaces": {"access_key_id": "canary-old-key", "secret_access_key": "canary-old-half"},
+	} {
+		values := map[string]redact.Value{}
+		for field, value := range fields {
+			values[field] = redact.New([]byte(value))
+		}
+		if _, err := s.store.Put(t.Context(), store.Address{Project: "canary-cloud", Secret: name, Environment: "dev"}, values, time.Time{}, store.AnyVersion); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.cfg.Rotators["canary-cloud/canary-spaces/dev"] = rotate.Settings{
+		With: rotate.KindSpaces, Token: "canary-cloud/canary-token/dev", Region: "canaryregion", Buckets: map[string]string{"canary-grant-bucket": "readwrite"},
+	}
+	return cloud
 }

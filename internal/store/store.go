@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -70,6 +71,15 @@ func (a Address) String() string { return a.Project + "/" + a.Secret + "/" + a.E
 
 // ValidName reports whether name can be a project, secret or environment.
 func ValidName(name string) bool { return shape.ValidName(name) }
+
+// ParseAddress reads PROJECT/SECRET/ENV. It reports false for anything else.
+func ParseAddress(text string) (Address, bool) {
+	parts := strings.Split(text, "/")
+	if len(parts) != 3 || slices.ContainsFunc(parts, func(p string) bool { return !ValidName(p) }) {
+		return Address{}, false
+	}
+	return Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}, true
+}
 
 func (a Address) validate() error {
 	for _, part := range []struct{ kind, name string }{{"project", a.Project}, {"secret", a.Secret}, {"environment", a.Environment}} {

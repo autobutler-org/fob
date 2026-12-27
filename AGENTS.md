@@ -31,7 +31,7 @@ internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and t
 internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
                     token's claims; workloadtest/ is an issuer for tests
 internal/alert/     which alerts about secrets are due, and the calls to the webhook and the heartbeat address; no clock of its own
-internal/rotate/    replaces credentials: takes each rotation from one saved state to the next, and the rotators; the state is in store
+internal/rotate/    replaces credentials: takes each rotation from one saved state to the next, and the rotators; the state is in store; rotatetest/ is a DigitalOcean for tests
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/backup/    recovery keys, the encrypted archive, uploading it to S3, and restoring it; testdata/ has a backup of each schema version
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store

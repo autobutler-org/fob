@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,6 +17,15 @@ func TestRotateCommand(t *testing.T) {
 	fobIn(t, 0, repo(t, teamManifest), main, "shape", "apply")
 	expect(t, 0, "demo/key/dev has a rotator and no interval", "doctor", "--config", in.config)
 	expect(t, 0, "names demo/gone/dev, and no fob.yaml declares", "doctor", "--config", in.config)
+	raw, err := os.ReadFile(in.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spaces := filepath.Join(t.TempDir(), "spaces.yaml")
+	if err := os.WriteFile(spaces, []byte(strings.Replace(string(raw), "{with: random}", "{with: digitalocean-spaces, region: nyc3, full_access: true, token: demo/token/dev}", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, 1, "no token that may do this: store one", "doctor", "--config", spaces)
 	fob(t, 0, ops, "hunter2", "set", "demo/key/dev")
 	want := func(code int, text string, args ...string) {
 		t.Helper()

@@ -68,7 +68,7 @@ func (s *site) worker(t *testing.T) (*Server, *syncBuffer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context())) })
-	w := &Server{store: s.store, telemetry: tel, roles: s.cfg.Roles}
+	w := &Server{store: s.store, telemetry: tel, roles: s.cfg.Roles, outside: s.outside}
 	if w.rotators, err = s.cfg.Rotations(); err != nil {
 		t.Fatal(err)
 	}

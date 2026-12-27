@@ -70,7 +70,7 @@ roles:
 	for name, role := range cfg.Roles {
 		s.cfg.Roles[name] = role
 	}
-	s.issuers = w.github.Client().Transport
+	s.outside = w.github.Client().Transport
 	return w
 }
 

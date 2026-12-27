@@ -101,11 +101,11 @@ type Alerts struct {
 }
 
 // Webhook returns where the messages go. It reports false when there is none.
-func (c Config) Webhook() (store.Address, bool) { return parseAddress(c.Alerts.Webhook) }
+func (c Config) Webhook() (store.Address, bool) { return store.ParseAddress(c.Alerts.Webhook) }
 
 // Heartbeat returns what is called while the servers do their work. It reports
 // false when there is none.
-func (c Config) Heartbeat() (store.Address, bool) { return parseAddress(c.Alerts.Heartbeat) }
+func (c Config) Heartbeat() (store.Address, bool) { return store.ParseAddress(c.Alerts.Heartbeat) }
 
 // Rotations returns how to rotate each secret that the config names, with every
 // default filled in.
@@ -113,7 +113,7 @@ func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 	all := make(map[store.Address]rotate.Settings, len(c.Rotators))
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(c.Rotators)) {
-		a, ok := parseAddress(name)
+		a, ok := store.ParseAddress(name)
 		settings, err := c.Rotators[name].Complete()
 		switch {
 		case !ok:
@@ -136,7 +136,7 @@ func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
 func (a Alerts) validate() error {
 	var errs []error
 	for _, to := range []struct{ key, address string }{{"webhook", a.Webhook}, {"heartbeat", a.Heartbeat}} {
-		if _, ok := parseAddress(to.address); !ok && to.address != "" {
+		if _, ok := store.ParseAddress(to.address); !ok && to.address != "" {
 			errs = append(errs, fmt.Errorf("alerts.%s must name the secret in Fob that has the URL, as PROJECT/SECRET/ENV", to.key))
 		}
 	}
@@ -155,10 +155,7 @@ type Bucket struct {
 // defaultRegion is what storage that has no regions expects.
 const defaultRegion = "us-east-1"
 
-var (
-	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	regionName = regexp.MustCompile(`^[a-z0-9-]{0,63}$`)
-)
+var regionName = regexp.MustCompile(`^[a-z0-9-]{0,63}$`)
 
 // Recipients returns what backups are encrypted to.
 func (c Config) Recipients() ([]age.Recipient, error) {
@@ -172,19 +169,11 @@ func (b Backup) Destination() (backup.Bucket, bool) {
 	if b.Bucket == nil {
 		return backup.Bucket{}, false
 	}
-	secret, _ := parseAddress(b.Bucket.Secret)
+	secret, _ := store.ParseAddress(b.Bucket.Secret)
 	return backup.Bucket{
 		Endpoint: strings.TrimSuffix(b.Bucket.Endpoint, "/"), Name: b.Bucket.Name,
 		Region: cmp.Or(b.Bucket.Region, defaultRegion), Secret: secret,
 	}, true
-}
-
-func parseAddress(text string) (store.Address, bool) {
-	parts := strings.Split(text, "/")
-	if len(parts) != 3 || slices.ContainsFunc(parts, func(p string) bool { return !store.ValidName(p) }) {
-		return store.Address{}, false
-	}
-	return store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}, true
 }
 
 func (b Bucket) validate() error {
@@ -196,13 +185,13 @@ func (b Bucket) validate() error {
 	case u.Scheme != "https" && (u.Scheme != "http" || !db.Loopback(u.Hostname())):
 		errs = append(errs, errors.New("endpoint must start with https://"))
 	}
-	if !bucketName.MatchString(b.Name) {
+	if !backup.ValidBucketName(b.Name) {
 		errs = append(errs, errors.New("name must be the name of a bucket"))
 	}
 	if !regionName.MatchString(b.Region) {
 		errs = append(errs, errors.New("region must be the name of a region, such as us-east-1"))
 	}
-	if _, ok := parseAddress(b.Secret); !ok {
+	if _, ok := store.ParseAddress(b.Secret); !ok {
 		errs = append(errs, errors.New("secret must name the secret in Fob that has the bucket's credentials, as PROJECT/SECRET/ENV"))
 	}
 	return errors.Join(errs...)

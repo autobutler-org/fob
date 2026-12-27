@@ -32,7 +32,14 @@ type Bucket struct {
 	Secret store.Address
 }
 
-type credentials struct{ keyID, secretKey redact.Value }
+// Credentials are the two halves of an access key for S3-compatible storage.
+type Credentials struct{ KeyID, SecretKey redact.Value }
+
+var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+
+// ValidBucketName reports whether name can be the name of a bucket. Such a name is
+// safe in a path.
+func ValidBucketName(name string) bool { return bucketName.MatchString(name) }
 
 // s3Code matches the word in an S3 error that says what went wrong. The rest of
 // an answer is not shown: it can repeat the request.
@@ -42,13 +49,13 @@ var s3Code = regexp.MustCompile(`<Code>([A-Za-z]{1,64})</Code>`)
 //
 // ponytail: one PUT, which S3 limits to 5 GB. Use a multipart upload when a
 // store outgrows that.
-func (b Bucket) put(ctx context.Context, login credentials, name string, body io.ReaderAt, size int64, sum []byte) error {
+func (b Bucket) put(ctx context.Context, login Credentials, name string, body io.ReaderAt, size int64, sum []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, b.Endpoint+"/"+b.Name+"/"+name, io.NewSectionReader(body, 0, size))
 	if err != nil {
 		return fmt.Errorf("%w: backup.bucket.endpoint is not a URL", ErrStorage)
 	}
 	req.ContentLength = size
-	sign(req, login, b.Region, hex.EncodeToString(sum), time.Now())
+	Sign(req, login, b.Region, hex.EncodeToString(sum), time.Now())
 	req.Header.Set("Expect", "100-continue") // a refusal then comes before the body, not as a broken connection
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
@@ -68,10 +75,10 @@ func (b Bucket) put(ctx context.Context, login credentials, name string, body io
 	return fmt.Errorf("%w: it answered %d%s: check backup.bucket in the server config, and that its credentials may write there", ErrStorage, resp.StatusCode, code)
 }
 
-// sign adds AWS Signature Version 4 to req, over its host and every header it
+// Sign adds AWS Signature Version 4 to req, over its host and every header it
 // has. Its path must not need escaping and it must have no query. payload is the
 // SHA-256 of the body in hexadecimal.
-func sign(req *http.Request, login credentials, region, payload string, now time.Time) {
+func Sign(req *http.Request, login Credentials, region, payload string, now time.Time) {
 	stamp := now.UTC().Format("20060102T150405Z")
 	req.Header.Set("X-Amz-Content-Sha256", payload)
 	req.Header.Set("X-Amz-Date", stamp)
@@ -91,12 +98,12 @@ func sign(req *http.Request, login credentials, region, payload string, now time
 
 	scope := strings.Join([]string{stamp[:8], region, "s3", "aws4_request"}, "/")
 	hash := sha256.Sum256([]byte(canonical.String()))
-	key := append([]byte("AWS4"), login.secretKey.Reveal()...)
+	key := append([]byte("AWS4"), login.SecretKey.Reveal()...)
 	for part := range strings.SplitSeq(scope, "/") {
 		key = hmacSHA256(key, part)
 	}
 	signature := hmacSHA256(key, "AWS4-HMAC-SHA256\n"+stamp+"\n"+scope+"\n"+hex.EncodeToString(hash[:]))
-	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s,SignedHeaders=%s,Signature=%x", login.keyID.Reveal(), scope, list, signature))
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s,SignedHeaders=%s,Signature=%x", login.KeyID.Reveal(), scope, list, signature))
 }
 
 func hmacSHA256(key []byte, text string) []byte {
