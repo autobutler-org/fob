@@ -60,8 +60,8 @@ A test fails when the server exports a metric or an attribute that is not in thi
 
 | Attribute | Values |
 | --- | --- |
-| `fob.operation` | `read`, `write`, `check` (names, history and metadata), `session`, `login`, `account`, `shape`, `environment` |
-| `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, or an unset secret); `throttled`; `fault` (ours) |
+| `fob.operation` | `read`, `write`, `check` (names, history and metadata, and `fob check`), `session`, `login`, `account`, `shape`, `environment` |
+| `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, an unset secret, or a `fob check` that found a required one unset, incomplete, expired or unreadable); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
 | `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups), `webhook`, `heartbeat` |
 | `fob.work` | `expire-previews`, `compare-values`, `backup`, `alerts`, `heartbeat`, `seal-audit` |

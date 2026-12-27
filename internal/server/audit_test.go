@@ -42,7 +42,7 @@ func TestEveryRequestHasOneEntry(t *testing.T) {
 	s := site.start(t)
 	s.person(t, "dana", "correct horse battery")
 	fill := strings.NewReplacer("{project}", "demo", "{secret}", "db", "{environment}", "dev", "{username}", "dana", "{id}", "x", "{issuer}", "github")
-	const good = `{"data":{"value":"x"},"custom_metadata":{"a":"b"},"username":"sam","shape":{"environments":{"dev":{}},"secrets":{"db":{}}}}`
+	const good = `{"data":{"value":"x"},"custom_metadata":{"a":"b"},"username":"sam","shape":{"environments":{"dev":{}},"secrets":{"db":{}}},"project":"demo","environment":"prod","secrets":["db"]}`
 	s.want(t, 200, "POST", "/v1/secret/data/demo/db/dev", site.token(t, "all"), good)
 	done := map[string]bool{}
 	count := site.countEntries(t)
@@ -66,7 +66,7 @@ func TestEveryRequestHasOneEntry(t *testing.T) {
 			}
 		}
 	}
-	for _, action := range []string{"read", "write", "delete", "check", "list", "destroy", "shape.read", "shape.apply", "logout", "user.list", "user.add", "user.reset", "session.revoke"} {
+	for _, action := range []string{"read", "write", "delete", "check", "deploy.check", "list", "destroy", "shape.read", "shape.apply", "logout", "user.list", "user.add", "user.reset", "session.revoke"} {
 		if !done[action] {
 			t.Errorf("no %s succeeded, so this proves less than it should", action)
 		}

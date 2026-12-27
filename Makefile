@@ -217,6 +217,14 @@ test/chart: ## Check what the chart renders (needs helm)
 test/backup-fixture: ## Write a backup of the current schema version for later releases to restore; run it after adding a migration
 	FOB_DATABASE_URL='$(TEST_DATABASE_URL)' UPDATE_BACKUP_FIXTURE=1 $(GO) test -count=1 -run TestRestoreOfEarlierReleases ./internal/backup
 
+.PHONY: test/deploy
+test/deploy: ## Test External Secrets and systemd in a kind cluster of its own (needs Docker, helm, kubectl and network)
+	if ! docker info >/dev/null 2>&1; then
+		echo "Docker is not running. Start Docker Desktop (or the docker daemon), then run \`make test/deploy\` again."
+		exit 1
+	fi
+	FOB_TEST_KIND=1 $(GO) test -count=1 -timeout 20m -v ./e2e
+
 .PHONY: test/golden
 test/golden: ## Rewrite the CLI's golden files (cmd/fob/testdata) from the current output; review the diff
 	UPDATE_GOLDEN=1 $(GO) test -count=1 ./cmd/fob

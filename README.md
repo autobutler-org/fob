@@ -31,6 +31,8 @@ fob set db/dev                  # asks for the value, or reads it from standard 
 fob run -- npm start            # with the variables and files that fob.yaml declares
 eval "$(fob export)"            # or in the shell you are in, or an .envrc for direnv
 fob sync                        # writes .env and other files, for tools that need them
+fob check --env prod            # before a deployment: is everything it needs there
+fob render                      # writes files for External Secrets and systemd
 fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
 fob history db/dev
@@ -73,6 +75,7 @@ make build
 make check
 ```
 
-The database tests need Docker: `make serve/postgres`, then `make test/db`.
+The database tests need Docker: `make serve/postgres`, then `make test/db`. `make test/deploy` tests External Secrets and
+systemd in a cluster of its own, and needs helm and kubectl too.
 
 `make help` lists every target. [AGENTS.md](AGENTS.md) has the conventions.

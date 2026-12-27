@@ -1,0 +1,47 @@
+$ fob check -h
+exit 0
+--- stdout
+usage: fob check [flags]
+
+Ask the server about every secret that the nearest fob.yaml declares or uses,
+before a deployment. It exits 1 and lists each one that is required and
+
+  is unset or incomplete, or not in the registered shape
+  has expired, or will within --within
+  may not be read by a role that the project's workloads have in that environment
+
+with its owner and the commands that fix it. The roles are those in the server
+config for an issuer's tokens, so a job that may only check finds out what the
+pods it deploys may read.
+
+It needs only 'check' in your role, and no value is sent. An overdue rotation, and
+a GitHub workflow that reads secrets.NAME for a variable of fob.yaml, are
+warnings.
+
+With --all-envs it prints a table of every environment. That is for pull
+requests: it exits 1 only for mistakes in fob.yaml itself, or if it cannot ask.
+
+Flags:
+  --all
+      check every fob.yaml that git tracks in this repo
+  --all-envs
+      show every environment, and fail only for mistakes in fob.yaml
+  --env ENVIRONMENT
+      the environment; without it, the one in FOB_ENV or default_env
+  --json
+      print JSON
+  --within NUMBER
+      how soon a value may not expire, as a number of hours or days (default
+      3d)
+
+Environment:
+  FOB_ENV
+      The environment to use without --env. It cannot be a protected one.
+  FOB_SERVER
+      The server's address, in place of the one in fob.yaml.
+  FOB_TOKEN
+      A session token to use in place of the login 'fob login' keeps. It needs
+      FOB_SERVER.
+  FOB_CA_FILE
+      A PEM file of certificate authorities to trust besides the system's.
+--- stderr

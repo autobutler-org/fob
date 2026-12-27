@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/client"
+	"github.com/autobutler-org/fob/internal/delivery"
 	"github.com/autobutler-org/fob/internal/manifest"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
@@ -179,21 +180,13 @@ func describeStatus(secret client.ShapeSecret, env string, now time.Time) string
 	case status == shape.StatusUnset && secret.Required != nil && !*secret.Required:
 		return "unset (optional)"
 	case status == shape.StatusExpiring && due.Before(now):
-		return "expired " + period(now.Sub(due)) + " ago"
+		return "expired " + delivery.Days(now.Sub(due)) + " ago"
 	case status == shape.StatusExpiring:
-		return "expires in " + period(due.Sub(now))
+		return "expires in " + delivery.Days(due.Sub(now))
 	case status == shape.StatusStale:
-		return "stale: rotation " + period(now.Sub(due)) + " overdue"
+		return "stale: rotation " + delivery.Days(now.Sub(due)) + " overdue"
 	}
 	return string(status)
-}
-
-// period is a length of time in whole days, or in hours when it is short.
-func period(d time.Duration) string {
-	if hours := int(d.Hours()); hours < 48 {
-		return fmt.Sprintf("%dh", hours)
-	}
-	return fmt.Sprintf("%dd", int(d.Hours())/24)
 }
 
 func shapePruneCommand() command {
