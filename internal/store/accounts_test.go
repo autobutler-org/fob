@@ -39,6 +39,23 @@ func credential(t *testing.T, s *store.Store, username string) store.Credential 
 	return c
 }
 
+// Postgres takes no NUL in text, and that is no fault of the database.
+func TestNoSuchName(t *testing.T) {
+	s, _, _, _ := newStore(t)
+	const name = "\x00"
+	for what, err := range map[string]error{"DisableAccount": s.DisableAccount(t.Context(), name), "UnlockAccount": s.UnlockAccount(t.Context(), name)} {
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("%s = %v", what, err)
+		}
+	}
+	if n, err := s.EndSessionsOf(t.Context(), name); n != 0 || err != nil {
+		t.Errorf("EndSessionsOf = %d, %v", n, err)
+	}
+	if err := s.EndSession(t.Context(), name); !errors.Is(err, store.ErrNoSession) {
+		t.Errorf("EndSession = %v", err)
+	}
+}
+
 func TestSetupCode(t *testing.T) {
 	s, _, _, pool := newStore(t)
 	ctx := t.Context()

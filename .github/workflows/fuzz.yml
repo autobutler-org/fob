@@ -1,0 +1,38 @@
+name: fuzz
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  # Ten minutes for each target, one after the other.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: fob
+          POSTGRES_PASSWORD: fob
+          POSTGRES_DB: fob
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fob -d fob"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test/fuzz FUZZTIME=10m
+      - name: Show the inputs that failed
+        if: failure()
+        run: git ls-files --others --exclude-standard -z | xargs -0 --no-run-if-empty tail -n +1 --verbose
