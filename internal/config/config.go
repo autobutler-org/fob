@@ -167,10 +167,7 @@ type Bucket struct {
 // defaultRegion is what storage that has no regions expects.
 const defaultRegion = "us-east-1"
 
-var (
-	bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
-	regionName = regexp.MustCompile(`^[a-z0-9-]{0,63}$`)
-)
+var regionName = regexp.MustCompile(`^[a-z0-9-]{0,63}$`)
 
 // Recipients returns what backups are encrypted to.
 func (c Config) Recipients() ([]age.Recipient, error) {
@@ -200,7 +197,7 @@ func (b Bucket) validate() error {
 	case u.Scheme != "https" && (u.Scheme != "http" || !db.Loopback(u.Hostname())):
 		errs = append(errs, errors.New("endpoint must start with https://"))
 	}
-	if !bucketName.MatchString(b.Name) {
+	if !backup.ValidBucketName(b.Name) {
 		errs = append(errs, errors.New("name must be the name of a bucket"))
 	}
 	if !regionName.MatchString(b.Region) {

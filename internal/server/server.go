@@ -58,6 +58,9 @@ type Server struct {
 	alerts    alerts
 	// rotators is what the config says about each secret.
 	rotators map[store.Address]rotate.Settings
+	// outside is how to reach issuers and the services of rotators, nil for the
+	// default.
+	outside  http.RoundTripper
 	stopping atomic.Bool
 	// self is this server in the list of those that run.
 	self   store.Server
@@ -74,9 +77,9 @@ func Run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 	return run(ctx, cfg, version, tel, password.New(password.Standard, tel.HashWait), nil, ready)
 }
 
-// run is Run with the parts that tests replace. issuers is how to reach the
-// issuers of workload tokens, nil for the default.
-func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.Telemetry, hasher *password.Hasher, issuers http.RoundTripper, ready func(net.Addr)) (err error) {
+// run is Run with the parts that tests replace. outside is how to reach the
+// issuers of workload tokens and the services of rotators, nil for the default.
+func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.Telemetry, hasher *password.Hasher, outside http.RoundTripper, ready func(net.Addr)) (err error) {
 	log := tel.Logger()
 	var pool *pgxpool.Pool
 	defer func() {
@@ -108,7 +111,7 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 	if err := tel.Watch(pool); err != nil {
 		return err
 	}
-	workloads, err := workload.New(cfg, st, issuers, tel.ProviderRequest)
+	workloads, err := workload.New(cfg, st, outside, tel.ProviderRequest)
 	if err != nil {
 		return err
 	}
@@ -132,7 +135,7 @@ func run(ctx context.Context, cfg config.Config, version string, tel *telemetry.
 		return err
 	}
 	s := &Server{
-		alerts: alerts, rotators: rotators,
+		alerts: alerts, rotators: rotators, outside: outside,
 		backups: backups{enabled, bucket, recipients},
 		store:   st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,

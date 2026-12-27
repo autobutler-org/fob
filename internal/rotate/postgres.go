@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -48,8 +49,8 @@ var rolePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,62}$`)
 // checkPostgres returns the mistakes in the settings of KindPostgres.
 func (s Settings) checkPostgres() error {
 	var errs []error
-	if s.Length != 0 || s.Alphabet != "" {
-		errs = append(errs, errors.New("postgres takes no length and no alphabet"))
+	if !reflect.DeepEqual(s, Settings{With: s.With, Grace: s.Grace, Admin: s.Admin, Roles: s.Roles}) {
+		errs = append(errs, errors.New("postgres takes only grace, admin and roles"))
 	}
 	if _, ok := store.ParseAddress(s.Admin); !ok {
 		errs = append(errs, errors.New("admin: name the secret in Fob that has the URL of a role which may change the two roles, as PROJECT/SECRET/ENV"))
@@ -123,7 +124,7 @@ func CheckPostgres(ctx context.Context, st *store.Store, a store.Address, s Sett
 // not have is idle, and gets a new password. That is saved before Postgres hears
 // of it, so whoever comes later sets the same one.
 type postgres struct {
-	observe func(ctx context.Context, provider string, took time.Duration, ok bool)
+	observe Observe
 }
 
 func (p postgres) Create(ctx context.Context, j Job) (Fields, error) {

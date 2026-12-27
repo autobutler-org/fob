@@ -15,9 +15,12 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/backup"
 	"github.com/autobutler-org/fob/internal/redact"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
@@ -32,14 +35,16 @@ const (
 	// KindExternal is for what a workflow or a person rotates. Fob only tells
 	// when that is late.
 	KindExternal = "external"
+	// KindSpaces makes access keys for DigitalOcean Spaces.
+	KindSpaces = "digitalocean-spaces"
 )
 
 // Kinds lists every kind.
-func Kinds() []string { return []string{KindRandom, KindPostgres, KindExternal} }
+func Kinds() []string { return []string{KindRandom, KindPostgres, KindSpaces, KindExternal} }
 
 var (
 	// ErrUnsuitable is returned for a secret that its rotator cannot rotate.
-	ErrUnsuitable = errors.New("the secret is not one that its rotator can rotate")
+	ErrUnsuitable = errors.New("the fields of the secret do not fit its rotator")
 	// ErrNoRotator is returned for a secret that Fob does not rotate.
 	ErrNoRotator = errors.New("this server has no rotator for it")
 	// ErrInUse is returned while someone uses a credential that is about to stop
@@ -77,6 +82,13 @@ type Settings struct {
 	// may change the two Roles. Both are for Postgres.
 	Admin string    `json:"admin,omitempty" yaml:"admin"`
 	Roles [2]string `json:"roles,omitzero"  yaml:"roles"`
+	// Token is the PROJECT/SECRET/ENV that has the token for the provider's API.
+	Token string `json:"token,omitempty" yaml:"token"`
+	// Region, Buckets and FullAccess are for access keys. Buckets has what a key
+	// may do in each.
+	Region     string            `json:"region,omitempty"      yaml:"region"`
+	Buckets    map[string]string `json:"buckets,omitempty"     yaml:"buckets"`
+	FullAccess bool              `json:"full_access,omitempty" yaml:"full_access"`
 	// NeedsBackup is set unless the servers make no backups. The old credential
 	// is then kept until a backup has the new one.
 	NeedsBackup bool `json:"needs_backup,omitempty" yaml:"-"`
@@ -87,30 +99,31 @@ func (s Settings) Automatic() bool { return s.With != KindExternal }
 
 // Complete fills in defaults and returns every mistake.
 func (s Settings) Complete() (Settings, error) {
-	var errs []error
 	switch s.With {
 	case KindExternal:
-		if s != (Settings{With: KindExternal}) {
+		if !reflect.DeepEqual(s, Settings{With: KindExternal}) {
 			return s, errors.New("external takes no other settings: the workflow that rotates the secret has them")
 		}
 		return s, nil
-	case KindRandom:
-		if s.Admin != "" || s.Roles != [2]string{} {
-			errs = append(errs, errors.New("random takes no admin and no roles"))
-		}
-	case KindPostgres:
-		errs = append(errs, s.checkPostgres())
+	case KindRandom, KindPostgres, KindSpaces:
 	default:
 		return s, fmt.Errorf("with: %q is not a rotator: use one of %s", s.With, strings.Join(Kinds(), ", "))
 	}
+	var errs []error
 	if s.Grace == "" {
 		s.Grace = defaultGrace
 	}
 	if _, ok := shape.ParsePeriod(s.Grace); !ok {
 		errs = append(errs, errors.New("grace: use a number of hours or days, such as 24h or 7d"))
 	}
-	if s.With != KindRandom {
-		return s, errors.Join(errs...)
+	switch s.With {
+	case KindPostgres:
+		return s, errors.Join(append(errs, s.checkPostgres())...)
+	case KindSpaces:
+		return s, errors.Join(append(errs, s.checkSpaces())...)
+	}
+	if !reflect.DeepEqual(s, Settings{With: s.With, Grace: s.Grace, Length: s.Length, Alphabet: s.Alphabet}) {
+		errs = append(errs, errors.New("random takes only grace, length and alphabet"))
 	}
 	if s.Length == 0 {
 		s.Length = defaultLength
@@ -178,14 +191,26 @@ type Rotator interface {
 	Sweep(ctx context.Context, j Job, keep Fields) error
 }
 
-// Automatic lists the kinds that Fob does itself.
-func Automatic() []string { return []string{KindRandom, KindPostgres} }
+// Word is what the metrics call a kind. All that are for one service share its name.
+func Word(kind string) string {
+	if kind == KindSpaces {
+		return wordDigitalOcean
+	}
+	return kind
+}
 
-// Rotators returns the rotator of each of them. observe is told about each request
-// to another service, with the kind of rotator, how long it took and whether it
-// was answered.
-func Rotators(observe func(ctx context.Context, provider string, took time.Duration, ok bool)) map[string]Rotator {
-	return map[string]Rotator{KindRandom: random{}, KindPostgres: postgres{observe}}
+// Automatic lists the words for the kinds that Fob does itself.
+func Automatic() []string { return []string{Word(KindRandom), Word(KindPostgres), Word(KindSpaces)} }
+
+// Observe is told how long a request to another service took, and whether it was
+// answered well. provider is the word for the service.
+type Observe func(ctx context.Context, provider string, took time.Duration, ok bool)
+
+// Rotators returns the rotator of each kind that Fob does itself. They read the
+// tokens they need from st. outside is how to reach other services over HTTP, nil
+// for the default.
+func Rotators(st *store.Store, outside http.RoundTripper, observe Observe) map[string]Rotator {
+	return map[string]Rotator{KindRandom: random{}, KindPostgres: postgres{observe}, KindSpaces: newSpaces(st, outside, observe)}
 }
 
 // random has nobody to tell about a new value: services ask Fob for both versions
@@ -225,22 +250,27 @@ func (random) Revoke(context.Context, Job) error         { return nil }
 func (random) Remove(context.Context, Job, Fields) error { return nil }
 func (random) Sweep(context.Context, Job, Fields) error  { return nil }
 
-var errRandom = fmt.Errorf("%w: random is for one field of type string", ErrUnsuitable)
-
 // suitable checks what can be known before a rotation begins.
 func suitable(s Settings, declared shape.Secret) error {
-	if s.With == KindPostgres {
+	switch s.With {
+	case KindPostgres:
 		return suitsPostgres(declared)
-	}
-	if s.With != KindRandom {
+	case KindRandom:
+		if len(declared.Fields) != 1 {
+			return ErrUnsuitable
+		}
+	case KindSpaces:
+		_, id := declared.Fields[backup.FieldKeyID]
+		_, key := declared.Fields[backup.FieldSecretKey]
+		if len(declared.Fields) != 2 || !id || !key {
+			return ErrUnsuitable
+		}
+	default:
 		return nil
-	}
-	if len(declared.Fields) != 1 {
-		return errRandom
 	}
 	for _, t := range declared.Fields {
 		if t != shape.String {
-			return errRandom
+			return ErrUnsuitable
 		}
 	}
 	return nil

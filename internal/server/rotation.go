@@ -18,9 +18,9 @@ const opRotation = "rotation"
 // schedule, so it is no failure of this work.
 func (s *Server) rotate(ctx context.Context, st *store.Store, l store.Lease, log *slog.Logger) (time.Time, error) {
 	w := rotate.Worker{
-		Store: st, Secrets: s.rotators, Rotators: rotate.Rotators(s.telemetry.ProviderRequest),
+		Store: st, Secrets: s.rotators, Rotators: rotate.Rotators(st, s.outside, s.telemetry.ProviderRequest),
 		Finished: func(rotator, result string) {
-			s.telemetry.RotationRun(ctx, rotator, result)
+			s.telemetry.RotationRun(ctx, rotate.Word(rotator), result)
 			log.Info("a rotation ended", "rotator", rotator, "result", result)
 		},
 		Failed: func(rotator string, err error) {

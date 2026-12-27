@@ -42,10 +42,11 @@ func (s *site) rotated(project string) *rotated {
 	if _, err := s.ApplyShape(s.t.Context(), project, declared.Normalize(), "", true); err != nil {
 		s.t.Fatal(err)
 	}
-	settings, err := Settings{With: KindPostgres, Admin: project + "/admin/prod", Roles: app.Roles, Grace: "1h", NeedsBackup: true}.Complete()
+	settings, err := Settings{With: KindPostgres, Admin: project + "/admin/prod", Roles: app.Roles, Grace: "1h"}.Complete()
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	settings.NeedsBackup = true
 	r.credential = &credential{s, store.Address{Project: project, Secret: "db", Environment: "prod"}, &provider{}, settings}
 	r.put("admin", Fields{"url": text(app.URL(app.Rotator, dbtest.Password))})
 	r.put("db", Fields{"url": text(app.URL(app.Roles[0], dbtest.Password)), "username": text(app.Roles[0]), "password": text(dbtest.Password)})
@@ -69,7 +70,7 @@ func (r *rotated) overdue() {
 
 func (r *rotated) server(name string, step func()) *server {
 	s := r.credential.server(name, step)
-	s.Rotators = Rotators(func(_ context.Context, provider string, _ time.Duration, ok bool) {
+	s.Rotators = Rotators(s.Store, nil, func(_ context.Context, provider string, _ time.Duration, ok bool) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		if provider != KindPostgres {

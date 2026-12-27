@@ -286,10 +286,6 @@ func checkRotators(ctx context.Context, cfg config.Config, st *store.Store, repo
 	if !report("secrets of the rotators", err) {
 		return
 	}
-	settings, err := cfg.Rotations()
-	if !report("rotators", err) {
-		return
-	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Rotators)) {
 		parts := strings.Split(name, "/") // three, as the config was checked
 		if declared, ok := shapes[parts[0]].Secrets[parts[1]]; !ok || declared.State != shape.Active {
@@ -298,9 +294,13 @@ func checkRotators(ctx context.Context, cfg config.Config, st *store.Store, repo
 		} else if declared.Rotate == "" {
 			note(name + " has a rotator and no interval, so nothing makes it due: set rotate in fob.yaml")
 		}
-		a := store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}
-		if settings[a].With == rotate.KindPostgres {
-			report("Postgres roles of "+name, rotate.CheckPostgres(ctx, st, a, settings[a], shapes[a.Project].Secrets[a.Secret].Secret))
+		s := cfg.Rotators[name]
+		if s.Token != "" {
+			report("token of the rotator of "+name, rotate.CheckToken(ctx, st, s))
+		}
+		if s.With == rotate.KindPostgres {
+			a := store.Address{Project: parts[0], Secret: parts[1], Environment: parts[2]}
+			report("Postgres roles of "+name, rotate.CheckPostgres(ctx, st, a, s, shapes[a.Project].Secrets[a.Secret].Secret))
 		}
 	}
 }

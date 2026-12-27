@@ -165,6 +165,7 @@ func workError(ctx context.Context, err error) string {
 		{alert.ErrDelivery, "delivery"},
 		{alert.ErrNoAddress, "alerts_address"},
 		{backup.ErrStorage, "storage"},
+		{rotate.ErrToken, "rotator_token"},
 		{rotate.ErrNoRotator, "no_rotator"},
 		{rotate.ErrUnsuitable, "unsuitable"},
 		{rotate.ErrInUse, "in_use"},

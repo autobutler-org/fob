@@ -17,12 +17,12 @@ import (
 
 // ErrNoCredentials is returned when the secret with the bucket's credentials
 // cannot be read, or lacks a field.
-var ErrNoCredentials = errors.New("no credentials for the backup bucket: store the fields " + fieldKeyID + " and " + fieldSecretKey + " in the secret that backup.bucket.secret names")
+var ErrNoCredentials = errors.New("no credentials for the backup bucket: store the fields " + FieldKeyID + " and " + FieldSecretKey + " in the secret that backup.bucket.secret names")
 
-// The fields of the secret that has the bucket's credentials.
+// The fields of a secret that has the credentials for a bucket.
 const (
-	fieldKeyID     = "access_key_id"
-	fieldSecretKey = "secret_access_key"
+	FieldKeyID     = "access_key_id"
+	FieldSecretKey = "secret_access_key"
 )
 
 // Uploaded is a backup that is in the bucket.
@@ -32,17 +32,17 @@ type Uploaded struct {
 	Taken time.Time
 }
 
-func readCredentials(ctx context.Context, st *store.Store, bucket Bucket) (credentials, error) {
+func readCredentials(ctx context.Context, st *store.Store, bucket Bucket) (Credentials, error) {
 	secret, err := st.Get(ctx, bucket.Secret)
 	if errors.Is(err, store.ErrNotFound) {
-		return credentials{}, ErrNoCredentials
+		return Credentials{}, ErrNoCredentials
 	}
 	if err != nil {
-		return credentials{}, err
+		return Credentials{}, err
 	}
-	login := credentials{secret.Fields[fieldKeyID], secret.Fields[fieldSecretKey]}
-	if len(login.keyID.Reveal()) == 0 || len(login.secretKey.Reveal()) == 0 {
-		return credentials{}, ErrNoCredentials
+	login := Credentials{secret.Fields[FieldKeyID], secret.Fields[FieldSecretKey]}
+	if len(login.KeyID.Reveal()) == 0 || len(login.SecretKey.Reveal()) == 0 {
+		return Credentials{}, ErrNoCredentials
 	}
 	return login, nil
 }

@@ -39,6 +39,7 @@ alerts:                            # default none; secrets that have the URLs to
 rotators:                          # default none; who replaces a value that is older than its rotate, see rotation.md
   quark/session-key/prod: {with: random, grace: 24h}
   quark/db/prod: {with: postgres, admin: infra/postgres-admin/prod, roles: [quark_a, quark_b]}   # see postgres.md
+  quark/uploads/prod: {with: digitalocean-spaces, token: fob/digitalocean/main, region: nyc3, buckets: {example-uploads: readwrite}}
   quark/payments/prod: {with: external}
 development: false                 # default; true allows a server with no recovery keys, for no real secrets
 roles:
