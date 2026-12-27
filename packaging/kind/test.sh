@@ -206,8 +206,10 @@ done
 
 step "Check the new release"
 doctor
+newest() { kubectl get pods --selector app.kubernetes.io/component=server --sort-by .metadata.creationTimestamp --output name | tail -1; }
 for _ in {1..30}; do
-	replicas=$(kubectl get --raw "/api/v1/namespaces/fob/$(pod | sed 's/^pod/pods/'):9090/proxy/metrics" | awk '/^fob_replicas\{/ { print $2 }')
+	# The oldest pods may still be on their way out.
+	replicas=$(kubectl get --request-timeout 5s --raw "/api/v1/namespaces/fob/$(newest | sed 's/^pod/pods/'):9090/proxy/metrics" | awk '/^fob_replicas\{/ { print $2 }') || true
 	[[ $replicas == 4 ]] && break
 	sleep 2
 done

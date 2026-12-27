@@ -92,7 +92,7 @@ install)
 	follow linux.md "Install the release"
 	follow linux.md "Set up Postgres" >/dev/null
 	follow linux.md "Store the credentials"
-	[[ $2 == no || $seal == host+tpm2 ]] || fail "the TPM2 was not used"
+	[[ $2 == no || $seal == host+tpm2 ]] || { systemd-creds has-tpm2 || true; fail "the TPM2 was not used"; }
 	follow linux.md "Create the root key"
 	follow linux.md "Create the recovery keys"
 	follow linux.md "Write the config"

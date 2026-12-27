@@ -11,7 +11,7 @@ arm64 | aarch64) readonly arch=arm64 machine=aarch64 ;;
 *) readonly arch=amd64 machine=x86_64 ;;
 esac
 for tool in "qemu-system-$machine" qemu-img curl ssh python3 openssl; do
-	command -v "$tool" >/dev/null || { echo "$tool is not installed. Install it (on Debian: qemu-system, qemu-utils, swtpm), then run \`make test/systemd\` again."; exit 1; }
+	command -v "$tool" >/dev/null || { echo "$tool is not installed. Install it (on Debian: qemu-system, qemu-utils, ovmf, swtpm), then run \`make test/systemd\` again."; exit 1; }
 done
 tpm=yes
 if ! command -v swtpm >/dev/null; then
@@ -75,7 +75,7 @@ boot() { # NAME SSH_PORT TPM
 		[[ -e $firmware ]] || firmware=$(dirname "$(command -v "qemu-system-$machine")")/../share/qemu/edk2-aarch64-code.fd
 		options+=(-machine virt -bios "$firmware")
 	else
-		options+=(-machine q35)
+		options+=(-machine q35 -bios /usr/share/ovmf/OVMF.fd) # systemd wants UEFI for a TPM2
 	fi
 	if [[ $3 == yes ]]; then
 		mkdir "$work/$name.tpm"

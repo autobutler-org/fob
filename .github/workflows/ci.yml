@@ -156,7 +156,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: sudo apt-get update --quiet=2 && sudo apt-get install --yes --quiet=2 --no-install-recommends qemu-system-x86 qemu-utils swtpm
+      - run: sudo apt-get update --quiet=2 && sudo apt-get install --yes --quiet=2 --no-install-recommends qemu-system-x86 qemu-utils ovmf swtpm
       # Without KVM the machines would take an hour to start.
       - run: sudo chmod 666 /dev/kvm
       - run: make test/systemd

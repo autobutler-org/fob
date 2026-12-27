@@ -61,9 +61,13 @@ systemd keeps them encrypted in `/etc/fob/credentials` and decrypts them into me
 they open only on this machine. Without one, the key is in `/var/lib/systemd/credential.secret`, so **anyone who has a
 copy of the whole disk can open them**. Encrypt the disk as well.
 
+systemd uses a TPM2 only if the machine starts with UEFI and the TPM2 libraries are there. `tpm2-tools` brings them.
+
 ```sh
 umask 077
+apt-get install --yes tpm2-tools
 if systemd-creds has-tpm2 --quiet; then seal=host+tpm2; else seal=host; fi
+echo "The credentials will be sealed with: $seal"
 install -d -m 700 /etc/fob/credentials
 seal() { systemd-creds encrypt --quiet --with-key="$seal" - "/etc/fob/credentials/$1"; }
 printf 'postgres://fob:%s@127.0.0.1/fob?sslmode=disable' "$owner_password" | seal owner-database-url
@@ -167,6 +171,8 @@ again while it is away. Do this from your ACME client's hook.
 **Port 443.** The service may not bind a port below 1024. Forward it in the firewall, or run
 `systemctl edit fob.service`, add `AmbientCapabilities=CAP_NET_BIND_SERVICE`, `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`
 and `PrivateUsers=no` under `[Service]`, and change `listen`.
+
+**`seal` says `host` on a machine that has a TPM2?** `systemd-creds has-tpm2` shows what is missing.
 
 **A TPM2 that was cleared or replaced**, or a disk that moved to another machine, cannot open the credentials. Rebuild
 from a backup.
