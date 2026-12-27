@@ -419,21 +419,28 @@ func TestServerRoleCannotChangeEntries(t *testing.T) {
 	if err := s.DeletePreview(ctx, "p", "preview-1"); !errors.Is(err, store.ErrNoPreview) {
 		t.Errorf("DeletePreview = %v", err)
 	}
-	if _, err := s.ExpirePreviews(ctx); err != nil {
+	if _, err := s.ExpirePreviews(ctx, claim(t, s, store.WorkPreviews)); err != nil {
 		t.Error(err)
 	}
-	if ran, _, err := s.CompareDaily(ctx); !ran || err != nil {
-		t.Errorf("CompareDaily = %v, %v", ran, err)
+	if _, err := s.CompareAll(ctx, claim(t, s, store.WorkCompare)); err != nil {
+		t.Error(err)
 	}
-	if claimed, err := s.ClaimBackup(ctx); !claimed || err != nil {
-		t.Errorf("ClaimBackup = %v, %v", claimed, err)
+	alerts, stored := claim(t, s, store.WorkAlerts), []store.Alert{{Address: prod, Kind: store.DeadlineExpiry, Version: 1}}
+	if err := errors.Join(s.InspectCertificates(ctx, alerts), s.SaveAlerts(ctx, alerts, stored, nil), s.SaveAlerts(ctx, alerts, nil, stored)); err != nil {
+		t.Error(err)
+	}
+	if err := s.Postpone(ctx, alerts, time.Minute); err != nil {
+		t.Error(err)
+	}
+	if err := s.Finish(ctx, claim(t, s, store.WorkBackup), time.Now()); err != nil {
+		t.Error(err)
 	}
 	if err := s.Snapshot(ctx, func(snapshot store.Snapshot) error {
 		return db.CopyOut(ctx, snapshot.Tx, func(string) (io.Writer, error) { return io.Discard, nil })
 	}); err != nil {
 		t.Errorf("Snapshot: %v", err)
 	}
-	if err := errors.Join(s.RecordBackup(ctx, time.Now()), s.PostponeBackup(ctx)); err != nil {
+	if err := s.RecordBackup(ctx, time.Now()); err != nil {
 		t.Error(err)
 	}
 	setUp(t, s, "dana", "hash")

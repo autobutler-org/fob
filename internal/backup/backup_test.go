@@ -212,7 +212,7 @@ func TestRestoreWithEachKeyAlone(t *testing.T) {
 
 			// The copy is a store like any other.
 			put(t, st, known, one("newer"))
-			if due, err := st.ClaimBackup(ctx); err != nil || !due {
+			if _, due, err := st.Claim(ctx, store.WorkBackup, time.Hour, time.Hour); err != nil || !due {
 				t.Errorf("a restored store is not due for a backup: %v", err)
 			}
 		})
@@ -546,9 +546,6 @@ func TestUpload(t *testing.T) {
 	if _, err := upload(nil); !errors.Is(err, backup.ErrStorage) || !strings.Contains(err.Error(), "403 AccessDenied") || strings.Contains(err.Error(), "m4rker") {
 		t.Errorf("a refused upload = %v", err)
 	}
-	if at, err := from.LastBackup(ctx); err != nil || !at.IsZero() {
-		t.Errorf("LastBackup before the first = %v, %v", at, err)
-	}
 	storage.status = 200
 	done, err := upload(nil)
 	if err != nil {
@@ -560,11 +557,8 @@ func TestUpload(t *testing.T) {
 	if !regexp.MustCompile(`^fob-\d{8}T\d{6}Z-[a-z2-7]{8}\.age$`).MatchString(done.Name) {
 		t.Errorf("name = %s", done.Name)
 	}
-	if at, err := from.LastBackup(ctx); err != nil || !at.Equal(done.Taken) || time.Since(at).Abs() > time.Minute {
-		t.Errorf("LastBackup = %v, %v; want %v", at, err, done.Taken)
-	}
-	if due, err := from.ClaimBackup(ctx); err != nil || due {
-		t.Errorf("another backup is due at once: %v", err)
+	if time.Since(done.Taken).Abs() > time.Minute {
+		t.Errorf("Taken = %v", done.Taken)
 	}
 	if !strings.Contains(storage.auth, "Credential=m4rker-id/") || strings.Contains(storage.auth, "m4rker-key") {
 		t.Errorf("Authorization = %s", storage.auth)

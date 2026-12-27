@@ -54,6 +54,9 @@ docs/recovery.md says how to set up backups and how to restore one.`,
 					if err != nil {
 						return err
 					}
+					if err := st.RecordBackup(ctx, done.Taken); err != nil {
+						return err
+					}
 					fmt.Fprintf(s.out, "Uploaded the backup of %s as %s, %d bytes.\n", done.Taken.UTC().Format(time.RFC3339), done.Name, done.Size)
 					return nil
 				})

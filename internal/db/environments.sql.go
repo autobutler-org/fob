@@ -10,21 +10,6 @@ import (
 	"time"
 )
 
-const claimDailyJob = `-- name: ClaimDailyJob :execrows
-UPDATE jobs SET ran_at = now() WHERE name IN (
-    SELECT j.name FROM jobs j WHERE j.name = $1 AND j.ran_at <= now() - interval '1 day' FOR UPDATE SKIP LOCKED)
-`
-
-// One server gets the row, and no other until it commits. If it dies, the day
-// is still to do.
-func (q *Queries) ClaimDailyJob(ctx context.Context, name string) (int64, error) {
-	result, err := q.db.Exec(ctx, claimDailyJob, name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deletePreview = `-- name: DeletePreview :execrows
 DELETE FROM previews WHERE project = $1 AND environment = $2 AND (NOT $3::boolean OR expires_at <= now())
 `

@@ -49,6 +49,7 @@ type Config struct {
 	// backups are encrypted to.
 	RecoveryRecipients []string `yaml:"recovery_recipients"`
 	Backup             Backup   `yaml:"backup"`
+	Alerts             Alerts   `yaml:"alerts"`
 	// Development marks a server that has no real secrets, and may do without
 	// recovery keys.
 	Development bool `yaml:"development"`
@@ -80,6 +81,32 @@ type Database struct {
 type Backup struct {
 	// Bucket is nil when the server makes none.
 	Bucket *Bucket `yaml:"bucket"`
+}
+
+// Alerts says whom to call. Each is the PROJECT/SECRET/ENV in this store that has
+// the URL, or empty for nobody.
+type Alerts struct {
+	// Webhook takes the messages.
+	Webhook string `yaml:"webhook"`
+	// Heartbeat is called while the servers do their work.
+	Heartbeat string `yaml:"heartbeat"`
+}
+
+// Webhook returns where the messages go. It reports false when there is none.
+func (c Config) Webhook() (store.Address, bool) { return parseAddress(c.Alerts.Webhook) }
+
+// Heartbeat returns what is called while the servers do their work. It reports
+// false when there is none.
+func (c Config) Heartbeat() (store.Address, bool) { return parseAddress(c.Alerts.Heartbeat) }
+
+func (a Alerts) validate() error {
+	var errs []error
+	for _, to := range []struct{ key, address string }{{"webhook", a.Webhook}, {"heartbeat", a.Heartbeat}} {
+		if _, ok := parseAddress(to.address); !ok && to.address != "" {
+			errs = append(errs, fmt.Errorf("alerts.%s must name the secret in Fob that has the URL, as PROJECT/SECRET/ENV", to.key))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Bucket is a bucket in S3-compatible storage.
@@ -232,6 +259,7 @@ func (c Config) validate() error {
 			errs = append(errs, errors.New("backup.bucket needs recovery_recipients: make keys with `fob keys recovery`"))
 		}
 	}
+	errs = append(errs, c.Alerts.validate())
 	for _, name := range slices.Sorted(maps.Keys(c.Issuers)) {
 		errs = append(errs, prefix("issuers: "+name, errors.Join(checkIssuerName(name), c.Issuers[name].validate())))
 	}

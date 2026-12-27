@@ -246,9 +246,14 @@ const (
 // It returns a *TamperError if the row of audit_state was changed, and then does
 // nothing, or if a seal that should expire was, and then keeps it. It does not
 // look at other seals: VerifyAudit does.
+//
+// It records the work as done unless another server was in the way, since that
+// one may be stuck.
 func (s *Store) SealAudit(ctx context.Context, every, keep time.Duration) error {
+	var held [2]bool
 	for step, more := range []func(context.Context, *db.Queries, *auditLease) (bool, error){
 		func(ctx context.Context, q *db.Queries, l *auditLease) (bool, error) {
+			held[0] = true
 			// A negative age means that the database's clock was set back.
 			if age := l.now.Sub(l.state.SealedAt); age >= 0 && age < every && l.state.Sealed > 0 {
 				return false, nil
@@ -257,6 +262,7 @@ func (s *Store) SealAudit(ctx context.Context, every, keep time.Duration) error 
 			return l.sealSome(ctx, q)
 		},
 		func(ctx context.Context, q *db.Queries, l *auditLease) (bool, error) {
+			held[1] = true
 			if keep <= 0 {
 				return false, nil
 			}
@@ -269,6 +275,12 @@ func (s *Store) SealAudit(ctx context.Context, every, keep time.Duration) error 
 				return fmt.Errorf("%s: %w", []string{"seal the audit log", "expire audit entries"}[step], err)
 			}
 		}
+	}
+	if !held[0] || !held[1] {
+		return nil
+	}
+	if err := s.queries().RecordWork(ctx, WorkSeal); err != nil {
+		return fmt.Errorf("record that the audit log was sealed: %w", err)
 	}
 	return nil
 }
