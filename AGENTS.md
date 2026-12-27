@@ -30,6 +30,7 @@ internal/account/   logging in and changing a password: counts the attempt, chec
 internal/hostkey/   a Linux host's Ed25519 key: its file, its public part, and the tokens it signs
 internal/workload/  logging in GitHub Actions jobs, Kubernetes pods and Linux hosts: issuers, their keys, and a
                     token's claims; workloadtest/ is an issuer for tests
+internal/alert/     which alerts about secrets are due, and the calls to the webhook and the heartbeat address; no clock of its own
 internal/telemetry/ OpenTelemetry setup, instruments and the HTTP middleware; takes fixed words, never a name or an error
 internal/backup/    recovery keys, the encrypted archive, uploading it to S3, and restoring it; testdata/ has a backup of each schema version
 internal/server/    HTTP routes, listeners, health and shutdown; asks policy, calls store
@@ -37,7 +38,7 @@ internal/client/    the CLI's side of the API; no telemetry
 internal/db/        pgx pool, embedded numbered migrations (migrations/), sqlc output (generated); no rules, no plaintext
 internal/db/dbtest/ a Postgres schema per test, and pools that stand in for servers
 internal/store/     encrypted secret versions and metadata, compare-and-set, sessions, accounts, login limits, the audit log and its seals,
-                    previews, last reads, pruning, comparing values, and changing the KEK and root key
+                    previews, last reads, pruning, comparing values, leases on background work, and changing the KEK and root key
 sql/queries/        the SQL sqlc compiles into internal/db
 compose.yaml        the development Postgres, on loopback
 e2e/                External Secrets and systemd against a real Fob in kind; skips unless run by make test/kind
@@ -74,9 +75,11 @@ Everything a caller asks for goes through `store.Do`, `Start` or `Record`, which
 same transaction. Nothing may leave the server or the CLI before they succeed. A new table needs a grant in
 `internal/db/grant.go`.
 
-Work in the background (`internal/server/environments.go`) runs on every server. Make each piece safe to try from all of
-them at once: claim it and finish it in one transaction, by the database's clock. Work that takes long or calls another
-service holds a lease in `jobs` instead, ends before the lease does, and must do no harm when it is done twice.
+Work in the background (`internal/server/work.go`) runs on every server. Each kind has a row in `jobs`, and a server claims
+it for a while with `store.Claim`. The work ends before its lease does, and must do no harm when it is done twice. Whatever
+it saves checks the lease as the last step of the same transaction, with `Lease.hold`, and it asks `Holds` right before a
+call to another service. A new kind goes into `store.WorkKinds`, a migration, and `jobs()`, which is also what the heartbeat
+goes by.
 
 Migrations are forward only. A server of the previous release may still be running when one is applied, so a migration
 must not break it: add first, remove in a later release.
@@ -91,8 +94,9 @@ A new table goes into `backedUp` or `leftOut` in `internal/db/dump.go`. After ad
 - Cryptography comes from the Go standard library. Do not write primitives.
 
 - Telemetry and API errors never carry a secret's name, field, project, environment or identity, or an error's text. The
-  API answers errors with fixed text from `internal/server/respond.go`. The one exception is `fob.secret.states`, which
-  has environments that the server config names.
+  API answers errors with fixed text from `internal/server/respond.go`. The exceptions are `fob.secret.states` and
+  `fob.secret.expiry.min`, which have environments that the server config names. Messages to the alert webhook name
+  secrets and owners, and never a value.
 - A new route goes into `routes()` in `internal/server/api.go`, with the word the audit log has for it. `TestCanaries`
   and `TestEveryRequestHasOneEntry` then drive it; give it a marker for every new input.
 - The copy of the audit log on standard output has names in it, so it goes through `Unexported()` and nothing else does.

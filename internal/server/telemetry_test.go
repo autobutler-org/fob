@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/store"
 	test "github.com/autobutler-org/fob/internal/workload/workloadtest"
 	logspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	metricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
@@ -376,6 +377,7 @@ func TestCanaries(t *testing.T) {
 	}
 	site.cfg.Roles["canary-adder"] = policy.Role{Allow: []policy.Rule{{Project: "*", Shape: policy.Add}}}
 	stored := site.withBackups(t, "canary-bucket", "canary-access-key", "canary-secret-key")
+	called := site.withAlerts(t, "canary-callee-path")
 	s := site.start(t)
 
 	issue := func(role string) string {
@@ -409,6 +411,37 @@ func TestCanaries(t *testing.T) {
 		"canary-query", "canary-path", "canary-baggage", "canary-state", "canary-database-url", "canary-agent", "canary-user", "canary-login", canaryPassword, "canary-code",
 		string(code.Reveal()), person, token, denied, ended, jwt,
 		"canary-bucket", "canary-access-key", "canary-secret-key", "canary-storage-answer", stored.URL, site.cfg.RecoveryRecipients[0],
+		"canary-callee-path", "canary-callee-answer", "canary-hook-owner", called.URL, "calls/hook", "calls/beat",
+	}
+	// Alerts and heartbeats that arrive, are refused, and have no address.
+	eventually(t, "the alert and its metrics", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return called.messages.Load() > 0 && c.saw("fob.secret.expiry.min", "fob.environment", "other") && c.saw("fob.scheduler.last_success", "fob.work", "alerts")
+	})
+	background, backgroundLog := site.worker(t)
+	calls := func() {
+		site.exec(t, `UPDATE jobs SET ran_at = now(), leased_until = now()`)
+		site.exec(t, `UPDATE jobs SET ran_at = 'epoch' WHERE name IN ('alerts', 'heartbeat')`)
+		site.exec(t, `DELETE FROM alerts`)
+		for _, kind := range []string{store.WorkAlerts, store.WorkHeartbeat} {
+			site.exec(t, `UPDATE jobs SET ran_at = now() WHERE name = 'alerts' AND $1 = 'heartbeat'`, kind)
+			background.workOnce(t.Context(), site.store, background.job(t, kind))
+		}
+	}
+	calls()
+	if called.beats.Load() != 1 {
+		t.Errorf("%d heartbeats:\n%s", called.beats.Load(), backgroundLog)
+	}
+	called.refuse.Store(true)
+	calls()
+	called.refuse.Store(false)
+	background.alerts.webhook.Secret, background.alerts.heartbeat.Secret = "canary-secret", "canary-secret"
+	calls()
+	for _, reason := range []string{`"error_type":"delivery"`, `"error_type":"alerts_address"`} {
+		if strings.Count(backgroundLog.String(), reason) != 2 {
+			t.Errorf("the log has not two of %s:\n%s", reason, backgroundLog)
+		}
 	}
 	// A backup that works, and one that fails on another server.
 	eventually(t, "the backup and its metric", func() bool {
@@ -614,11 +647,16 @@ func TestCanaries(t *testing.T) {
 			t.Errorf("fob.provider.request.duration has no upload that was %s", outcome)
 		}
 	}
+	for _, provider := range []string{"webhook", "heartbeat"} {
+		if !c.saw("fob.provider.request.duration", "fob.provider", provider) {
+			t.Errorf("fob.provider.request.duration has no %s", provider)
+		}
+	}
 	if c.metrics["fob.audit.write.failures"] == nil {
 		t.Error("fob.audit.write.failures was not counted")
 	}
 	log, audit := s.log.split()
-	places := map[string]string{"the JSON log": log, "an error answer": failures.String(), "the JSON log of a failed backup": failing.log.String()}
+	places := map[string]string{"the JSON log": log, "an error answer": failures.String(), "the JSON log of a failed backup": failing.log.String(), "the JSON log of the calls": backgroundLog.String()}
 	for path, raw := range c.raw {
 		places["the export to "+path] = string(raw)
 	}

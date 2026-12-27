@@ -11,7 +11,8 @@ import (
 )
 
 const describeCurrent = `-- name: DescribeCurrent :many
-SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+SELECT store.singleton, store.id, store.kek_id, store.wrapped_kek, store.root_id, store.created_at, store.wrapped_session_key, store.wrapped_audit_key, store.rotation_paused, v.project, v.secret, v.environment, v.version, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+       v.certificate_ends,
        s.metadata, s.metadata_revision
 FROM store, secret_versions v JOIN secrets s USING (project, secret, environment)
 WHERE v.state = 'current' AND ($1::text = '' OR v.project = $1::text)
@@ -22,8 +23,10 @@ type DescribeCurrentRow struct {
 	Project          string
 	Secret           string
 	Environment      string
+	Version          int64
 	FieldCount       int32
 	CreatedAt        time.Time
+	CertificateEnds  *time.Time
 	Metadata         []byte
 	MetadataRevision int64
 }
@@ -52,8 +55,10 @@ func (q *Queries) DescribeCurrent(ctx context.Context, project string) ([]Descri
 			&i.Project,
 			&i.Secret,
 			&i.Environment,
+			&i.Version,
 			&i.FieldCount,
 			&i.CreatedAt,
+			&i.CertificateEnds,
 			&i.Metadata,
 			&i.MetadataRevision,
 		); err != nil {
@@ -77,7 +82,7 @@ func (q *Queries) EnsureShape(ctx context.Context, project string) error {
 }
 
 const listCurrent = `-- name: ListCurrent :many
-SELECT project, secret, environment, version, state, kek_id, wrapped_key, fields, created_at, field_count FROM secret_versions
+SELECT project, secret, environment, version, state, kek_id, wrapped_key, fields, created_at, field_count, certificate_ends FROM secret_versions
 WHERE project = $1 AND secret = ANY($2::text[]) AND state = 'current'
 `
 
@@ -106,6 +111,7 @@ func (q *Queries) ListCurrent(ctx context.Context, arg ListCurrentParams) ([]Sec
 			&i.Fields,
 			&i.CreatedAt,
 			&i.FieldCount,
+			&i.CertificateEnds,
 		); err != nil {
 			return nil, err
 		}

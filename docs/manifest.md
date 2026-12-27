@@ -61,8 +61,10 @@ render:
 [`schema/fob.schema.json`](../schema/fob.schema.json) gives editors completion and checks most of this as you type. The
 first line of the example turns it on in editors that use the YAML language server.
 
-`fob run` and `fob export` use `env` and `files`, and `fob sync` uses `dotenv` as well.
-[`fob render`](#deployment-files) uses `render`. `rotate` makes a value show as `stale` when it is older than that; nothing rotates it.
+`fob run` and `fob export` use `env` and `files`, `fob sync` uses `dotenv` as well, and
+[`fob render`](#deployment-files) uses `render`. `rotate` makes a value show as `stale` when it is older than that;
+nothing rotates it. Before that date, and before a value expires, the servers can
+[send a message](observability.md#messages-about-secrets) that names the `owner`.
 
 ## Starting from a .env file
 
@@ -348,11 +350,12 @@ with its values, within about a minute. A permanent environment is a line in `fo
 
 Sharing a value between production and development defeats their separation. When a value is written to a protected
 environment, the server compares it, field by field, with the unprotected ones, and warns whoever wrote it. It also looks
-once a day and logs how many protected values are shared; `fob status` then says which, to those who may write the
-protected environment. With another protected environment it compares only for someone who may write both.
+once a day and logs how many protected values are shared. It names them to the
+[webhook for alerts](observability.md#messages-about-secrets), if there is one, without the other environment. `fob status`
+says everything, to those who may write the protected environment. With another protected environment it compares only for someone who may write both.
 
 **A write to any other environment is never compared, and its answer never differs.** Otherwise someone who may write
-`dev` could guess at the values of `prod`. Whoever reads the server's log can still try one guess a day, which matters
+`dev` could guess at the values of `prod`. Whoever reads the server's log or those messages can still try one guess a day, which matters
 only for weak values. The comparison is made in memory, and no hash of a value is stored.
 
 If they are meant to be the same, give the reason as `same_value_ok`.

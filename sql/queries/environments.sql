@@ -53,9 +53,3 @@ WHERE project = @project AND secret = ANY(@secrets::text[]);
 
 -- name: PruneReads :exec
 DELETE FROM secret_reads WHERE project = @project AND secret = ANY(@secrets::text[]);
-
--- name: ClaimDailyJob :execrows
--- One server gets the row, and no other until it commits. If it dies, the day
--- is still to do.
-UPDATE jobs SET ran_at = now() WHERE name IN (
-    SELECT j.name FROM jobs j WHERE j.name = @name AND j.ran_at <= now() - interval '1 day' FOR UPDATE SKIP LOCKED);

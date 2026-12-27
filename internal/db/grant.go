@@ -13,7 +13,7 @@ import (
 // serverTables are the tables a server may do anything with. What it may do
 // with the others is in GrantServer. TestServerRoleCannotChangeEntries, in
 // internal/store, fails for one that is in neither place.
-var serverTables = []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_seals", "audit_state"}
+var serverTables = []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_seals", "audit_state", "alerts"}
 
 // GrantServer gives role what a server needs. It can add, seal and expire
 // entries of the audit log, and cannot change what they say.

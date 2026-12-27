@@ -33,7 +33,7 @@ type Shape struct {
 	shape.Registered
 	Revision int64
 	Previews map[string]Preview
-	current  map[Address]shape.Value
+	current  map[Address]currentVersion
 }
 
 // markers returns the environment whose not_applicable markers count in env.
@@ -51,7 +51,7 @@ func (s Shape) Status(a Address) (status shape.Status, due time.Time) {
 	from.Secret, _ = s.Resolve(a.Secret)
 	var value *shape.Value
 	if v, ok := s.current[from]; ok {
-		value = &v
+		value = &v.Value
 	}
 	return s.Registered.Status(a.Secret, s.markers(a.Environment), value, time.Now())
 }
@@ -126,7 +126,7 @@ func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, e
 	if err != nil {
 		return nil, fmt.Errorf("describe versions: %w", err)
 	}
-	current := make(map[Address]shape.Value, len(versions))
+	current := make(map[Address]currentVersion, len(versions))
 	var k kek
 	for _, v := range versions {
 		if k.id != v.Store.KekID { // one statement, so it is the same for all
@@ -140,7 +140,11 @@ func (s *Store) shapes(ctx context.Context, project string) (map[string]Shape, e
 			return nil, err
 		}
 		expires, _ := parseDate(metadata[ExpiresAt])
-		current[a] = shape.Value{Fields: int(v.FieldCount), Created: v.CreatedAt, Expires: expires}
+		known := currentVersion{Value: shape.Value{Fields: int(v.FieldCount), Created: v.CreatedAt, Expires: expires}, number: v.Version}
+		if v.CertificateEnds != nil && v.CertificateEnds.Unix() > 0 {
+			known.certificate = *v.CertificateEnds
+		}
+		current[a] = known
 	}
 	previews, err := q.ListPreviews(ctx, project)
 	if err != nil {

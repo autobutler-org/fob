@@ -54,6 +54,7 @@ type Server struct {
 	workloads *workload.Service
 	telemetry *telemetry.Telemetry
 	backups   backups
+	alerts    alerts
 	stopping  atomic.Bool
 	health    health
 	// failures has room for the entries of failed requests that may be written at
@@ -114,14 +115,22 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	if !enabled && !cfg.Development {
 		log.Warn("this server makes no backups: set backup.bucket in the config")
 	}
+	alerts := alerts{}
+	if alerts.webhook, alerts.sends = cfg.Webhook(); !alerts.sends && !cfg.Development {
+		log.Warn("this server tells nobody about secrets that expire: set alerts.webhook in the config")
+	}
+	if alerts.heartbeat, alerts.beats = cfg.Heartbeat(); !alerts.beats && !cfg.Development {
+		log.Warn("nobody is told when the servers stop doing their work: set alerts.heartbeat in the config")
+	}
 	s := &Server{
+		alerts:  alerts,
 		backups: backups{enabled, bucket, recipients},
 		store:   st, pool: pool, roles: cfg.Roles, telemetry: tel,
 		accounts: account.New(st, hasher, cfg.Database.Pool), workloads: workloads,
 		failures: make(chan struct{}, max(1, cfg.Database.Pool/4)),
 	}
 
-	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup)); err != nil {
+	if err := errors.Join(tel.WatchSecrets(s.countSecrets), tel.WatchAudit(st.UnsealedAge), tel.WatchBackup(st.LastBackup), tel.WatchWork(store.WorkKinds(), s.lastWork)); err != nil {
 		return err
 	}
 	stopSealing, err := s.sealAudit(ctx, cfg, roots)
@@ -129,6 +138,11 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 		return err
 	}
 	defer stopSealing()
+	stopWork, err := s.startWork(ctx, cfg, roots)
+	if err != nil {
+		return err
+	}
+	defer stopWork()
 
 	var listen net.ListenConfig
 	api, err := listen.Listen(ctx, "tcp", cfg.Listen)
@@ -159,9 +173,6 @@ func run(ctx context.Context, cfg config.Config, tel *telemetry.Telemetry, hashe
 	var running sync.WaitGroup
 	running.Go(func() { failed <- servers[0].ServeTLS(api, "", "") })
 	running.Go(func() { failed <- servers[1].Serve(metrics) })
-	working, stopWork := context.WithCancel(ctx)
-	defer stopWork()
-	running.Go(func() { s.work(working, log) })
 	log.Info("serving", "address", api.Addr().String(), "metrics_address", metrics.Addr().String())
 	ready(api.Addr())
 

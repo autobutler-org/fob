@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/autobutler-org/fob/internal/alert"
 	"github.com/autobutler-org/fob/internal/backup"
 	"github.com/autobutler-org/fob/internal/client"
 	"github.com/autobutler-org/fob/internal/config"
@@ -125,6 +126,7 @@ func checkServer(ctx context.Context, path string, report func(string, error) bo
 	st, err := store.Open(ctx, pool, roots...)
 	if report("root key opens the store", err) {
 		checkBackups(ctx, cfg, st, report, note)
+		checkAlerts(ctx, cfg, st, report, note)
 	}
 	if can, err := db.CanChangeAudit(ctx, pool); err == nil && can {
 		note("the server's database role could change the audit log: give it a role of its own with 'fob migrate --server-role'")
@@ -139,6 +141,23 @@ func checkBackups(ctx context.Context, cfg config.Config, st *store.Store, repor
 	}
 	if paused, err := st.RotationPaused(ctx); err == nil && paused {
 		note("rotation is paused since a restore: run 'fob rotate --resume' once no server runs on the original store")
+	}
+}
+
+func checkAlerts(ctx context.Context, cfg config.Config, st *store.Store, report func(string, error) bool, note func(string)) {
+	for _, call := range []struct {
+		name, without string
+		address       func() (store.Address, bool)
+	}{
+		{"webhook", "nobody is told when a secret expires", cfg.Webhook},
+		{"heartbeat", "nobody is told when the servers stop doing their work", cfg.Heartbeat},
+	} {
+		if a, ok := call.address(); ok {
+			_, err := alert.Address(ctx, st, a)
+			report("address of the "+call.name, err)
+		} else {
+			note(call.without + ": set alerts." + call.name + " in the server config, see docs/observability.md")
+		}
 	}
 }
 

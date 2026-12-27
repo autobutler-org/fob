@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -293,55 +292,47 @@ func TestPreview(t *testing.T) {
 }
 
 // TestWorkIsDoneOnce has two servers look for the same work at the same moment.
-func TestWorkIsDoneOnce(t *testing.T) {
+func TestExpireAndCompare(t *testing.T) {
 	a, root, databaseURL, pool := newStore(t)
-	servers := []*store.Store{a, openStore(t, databaseURL, root)}
-	ctx := t.Context()
+	b, ctx := openStore(t, databaseURL, root), t.Context()
 	apply(t, a, teamShape, true)
 	putNow(t, a, app("token", "dev"), "value", "same")
 	putNow(t, a, app("token", "prod"), "value", "same")
 	putNow(t, a, app("db", "dev"), "user", "x")
 	putNow(t, a, app("db", "prod"), "user", "y")
-	for round := range 5 {
-		for _, env := range []string{"preview-1", "preview-2", "preview-3"} {
-			if _, err := a.CreatePreview(ctx, "app", env, "dev", time.Hour, round%2 == 0); err != nil {
-				t.Fatal(err)
-			}
-		}
-		exec(t, pool, `UPDATE previews SET expires_at = now() WHERE environment <> 'preview-3'`)
-		exec(t, pool, `UPDATE jobs SET ran_at = now() - interval '25 hours'`)
-		deleted, ran, matching := make([]int, 2), make([]bool, 2), make([]int, 2)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for i, s := range servers {
-			wg.Go(func() {
-				<-start
-				var err1, err2 error
-				deleted[i], err1 = s.ExpirePreviews(ctx)
-				ran[i], matching[i], err2 = s.CompareDaily(ctx)
-				if err := errors.Join(err1, err2); err != nil {
-					t.Error(err)
-				}
-			})
-		}
-		close(start)
-		wg.Wait()
-		if deleted[0]+deleted[1] != 2 {
-			t.Errorf("%v environments deleted, want 2 in total", deleted)
-		}
-		if ran[0] == ran[1] || matching[0]+matching[1] != 1 {
-			t.Errorf("compared by %v with %v matching, want one server and one match", ran, matching)
-		}
-		if again, _, err := a.CompareDaily(ctx); again || err != nil {
-			t.Errorf("a second time in a day = %v, %v", again, err)
-		}
-		if err := a.DeletePreview(ctx, "app", "preview-3"); err != nil {
-			t.Errorf("the one with time left: %v", err)
+	for _, env := range []string{"preview-1", "preview-2", "preview-3"} {
+		if _, err := a.CreatePreview(ctx, "app", env, "dev", time.Hour, true); err != nil {
+			t.Fatal(err)
 		}
 	}
-	var left int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM secret_versions WHERE environment LIKE 'preview-%'`).Scan(&left); err != nil || left != 0 {
-		t.Errorf("%d values left, %v", left, err)
+	exec(t, pool, `UPDATE previews SET expires_at = now() WHERE environment <> 'preview-3'`)
+	if n, err := b.ExpirePreviews(ctx, claim(t, a, store.WorkPreviews)); err != nil || n != 2 {
+		t.Errorf("ExpirePreviews = %d, %v; want 2", n, err)
+	}
+	if err := a.DeletePreview(ctx, "app", "preview-3"); err != nil {
+		t.Errorf("the one with time left: %v", err)
+	}
+	lease := claim(t, a, store.WorkCompare)
+	for range 2 { // no harm in doing it twice
+		if n, err := b.CompareAll(ctx, lease); err != nil || n != 1 {
+			t.Errorf("CompareAll = %d, %v; want one match", n, err)
+		}
+	}
+	alerts := func() []store.Alert {
+		t.Helper()
+		found, err := a.Alerts(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	want := store.Alert{Address: app("token", "prod"), Kind: store.AlertSameValue, Version: 1, Pending: true}
+	if got := alerts(); len(got) != 1 || got[0] != want {
+		t.Errorf("alerts = %+v, want %+v", got, want)
+	}
+	putNow(t, a, app("token", "prod"), "value", "another")
+	if n, err := b.CompareAll(ctx, lease); err != nil || n != 0 || len(alerts()) != 0 {
+		t.Errorf("after a new value = %d, %v, and alerts %+v", n, err, alerts())
 	}
 }
 

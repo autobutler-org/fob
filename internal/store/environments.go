@@ -119,7 +119,7 @@ func randomFields(s shape.Secret) map[string]redact.Value {
 
 // DeletePreview deletes a preview environment and every value in it.
 func (s *Store) DeletePreview(ctx context.Context, project, env string) error {
-	deleted, err := s.dropPreview(ctx, project, env, false)
+	deleted, err := s.dropPreview(ctx, project, env, nil)
 	if err == nil && !deleted {
 		err = ErrNoPreview
 	}
@@ -130,16 +130,15 @@ func (s *Store) DeletePreview(ctx context.Context, project, env string) error {
 }
 
 // ExpirePreviews deletes the preview environments whose time is up, and returns
-// how many this call deleted. Any number of servers may do it at once: each
-// environment is deleted by one of them.
-func (s *Store) ExpirePreviews(ctx context.Context) (n int, err error) {
+// how many this call deleted.
+func (s *Store) ExpirePreviews(ctx context.Context, l Lease) (n int, err error) {
 	expired, err := s.queries().ListExpiredPreviews(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("list expired previews: %w", err)
 	}
 	var errs error
 	for _, p := range expired {
-		deleted, err := s.dropPreview(ctx, p.Project, p.Environment, true)
+		deleted, err := s.dropPreview(ctx, p.Project, p.Environment, &l)
 		errs = errors.Join(errs, err)
 		if deleted {
 			n++
@@ -151,14 +150,15 @@ func (s *Store) ExpirePreviews(ctx context.Context) (n int, err error) {
 	return n, nil
 }
 
-// dropPreview reports false when there is nothing to delete, or no longer.
-func (s *Store) dropPreview(ctx context.Context, project, env string, onlyExpired bool) (deleted bool, err error) {
+// dropPreview reports false when there is nothing to delete, or no longer. With a
+// lease it deletes only what has expired.
+func (s *Store) dropPreview(ctx context.Context, project, env string, l *Lease) (deleted bool, err error) {
 	err = s.inWrite(ctx, func(q *db.Queries, _ kek) error {
 		// Every write into the environment holds this row FOR SHARE.
 		if _, err := q.LockShapeForChange(ctx, project); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		n, err := q.DeletePreview(ctx, db.DeletePreviewParams{Project: project, Environment: env, OnlyExpired: onlyExpired})
+		n, err := q.DeletePreview(ctx, db.DeletePreviewParams{Project: project, Environment: env, OnlyExpired: l != nil})
 		if err != nil || n == 0 {
 			return err
 		}
@@ -169,7 +169,10 @@ func (s *Store) dropPreview(ctx context.Context, project, env string, onlyExpire
 		if err := q.DeleteSecretsOf(ctx, db.DeleteSecretsOfParams{Project: project, Environment: env}); err != nil {
 			return err
 		}
-		return q.DeleteReadsOf(ctx, db.DeleteReadsOfParams{Project: project, Environment: env})
+		if err := q.DeleteReadsOf(ctx, db.DeleteReadsOfParams{Project: project, Environment: env}); err != nil || l == nil {
+			return err
+		}
+		return l.hold(ctx, q)
 	})
 	return deleted && err == nil, err
 }
@@ -269,6 +272,7 @@ func lockShapeForChange(ctx context.Context, q *db.Queries, k kek, project strin
 type Match struct {
 	Protected Address
 	Other     string
+	version   int64 // of the protected one
 }
 
 // compare finds the values of secrets, or of all when it is empty, that a
@@ -332,7 +336,7 @@ func compare(ctx context.Context, q *db.Queries, k kek, project string, register
 				}
 				for mac := range ours {
 					if theirs[mac] {
-						matches = append(matches, Match{at, o.Environment})
+						matches = append(matches, Match{at, o.Environment, p.Version})
 						break
 					}
 				}
@@ -369,23 +373,19 @@ func (s *Store) Matches(ctx context.Context, project, secret string, wanted func
 	return matches, nil
 }
 
-// CompareDaily compares every protected value with those of the other
-// environments, if no server has in the last day. It reports whether this call
-// did, and how many protected values another environment has too.
+// CompareAll compares every protected value with those of the other
+// environments, and leaves an alert for each one that another environment has
+// too. It returns how many there are.
 //
-// ponytail: one transaction, which a key change waits for. Claim one project at a
+// ponytail: one transaction, which a key change waits for. Take one project at a
 // time when that takes long.
-func (s *Store) CompareDaily(ctx context.Context) (ran bool, matching int, err error) {
+func (s *Store) CompareAll(ctx context.Context, l Lease) (matching int, err error) {
 	err = s.inWrite(ctx, func(q *db.Queries, k kek) error {
-		n, err := q.ClaimDailyJob(ctx, "compare-values")
-		if err != nil || n == 0 {
-			return err
-		}
 		rows, err := q.ReadShapes(ctx, "")
 		if err != nil {
 			return err
 		}
-		found := map[Address]bool{}
+		found := map[Address]int64{}
 		for _, r := range rows {
 			registered, err := openShape(k, r.Shape.Project, r.Shape.Revision, r.Shape.Shape)
 			if err != nil {
@@ -396,14 +396,17 @@ func (s *Store) CompareDaily(ctx context.Context) (ran bool, matching int, err e
 				return err
 			}
 			for _, m := range matches {
-				found[m.Protected] = true
+				found[m.Protected] = m.version
 			}
 		}
-		ran, matching = true, len(found)
-		return nil
+		matching = len(found)
+		if err := savePending(ctx, q, found); err != nil {
+			return err
+		}
+		return l.hold(ctx, q)
 	})
 	if err != nil {
-		return false, 0, fmt.Errorf("compare protected values: %w", err)
+		return 0, fmt.Errorf("compare protected values: %w", err)
 	}
-	return ran, matching, nil
+	return matching, nil
 }

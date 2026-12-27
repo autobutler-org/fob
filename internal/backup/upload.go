@@ -56,7 +56,8 @@ func CheckCredentials(ctx context.Context, st *store.Store, bucket Bucket) error
 
 // Upload makes a backup of st and puts it in bucket. It calls allow when the
 // backup is ready and before any of it leaves, and stops if that fails. It calls
-// observe with how long the upload took and whether it worked.
+// observe with how long the upload took and whether it worked. The caller records
+// the backup.
 func Upload(ctx context.Context, st *store.Store, recipients []age.Recipient, bucket Bucket, allow func(context.Context) error, observe func(context.Context, time.Duration, bool)) (Uploaded, error) {
 	login, err := readCredentials(ctx, st, bucket)
 	if err != nil {
@@ -94,5 +95,5 @@ func Upload(ctx context.Context, st *store.Store, recipients []age.Recipient, bu
 	if err != nil {
 		return Uploaded{}, err
 	}
-	return Uploaded{name, info.Size(), taken}, st.RecordBackup(ctx, taken)
+	return Uploaded{name, info.Size(), taken}, nil
 }

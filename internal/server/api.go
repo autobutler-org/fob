@@ -338,7 +338,11 @@ func (s *Server) writeSecret(req *http.Request, who caller) (any, error) {
 	for name, value := range in.Data {
 		fields[name] = redact.New([]byte(value))
 	}
-	number, err := who.store.Put(req.Context(), a, fields, in.Expires, in.Options.expect())
+	cas, err := in.Options.expect()
+	if err != nil {
+		return nil, err
+	}
+	number, err := who.store.Put(req.Context(), a, fields, in.Expires, cas)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +409,11 @@ func (s *Server) writeMetadata(req *http.Request, who caller) (any, error) {
 	if err := decode(req, &in); err != nil {
 		return nil, err
 	}
-	revision, err := who.store.SetMetadata(req.Context(), a, in.Custom, in.Options.expect())
+	cas, err := in.Options.expect()
+	if err != nil {
+		return nil, err
+	}
+	revision, err := who.store.SetMetadata(req.Context(), a, in.Custom, cas)
 	if err != nil {
 		return nil, err
 	}
@@ -449,11 +457,16 @@ type options struct {
 	CAS *int64 `json:"cas"`
 }
 
-func (o options) expect() int64 {
+// expect returns the store's cas argument. A negative cas is refused, because
+// store.AnyVersion is one.
+func (o options) expect() (int64, error) {
 	if o.CAS == nil {
-		return store.AnyVersion
+		return store.AnyVersion, nil
 	}
-	return *o.CAS
+	if *o.CAS < 0 {
+		return 0, errBadRequest
+	}
+	return *o.CAS, nil
 }
 
 func data(v any) any { return map[string]any{"data": v} }

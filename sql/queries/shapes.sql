@@ -20,7 +20,8 @@ WHERE @project::text = '' OR s.project = @project::text;
 -- name: DescribeCurrent :many
 -- What a status needs of each current version, with the KEK that the metadata
 -- is under. An empty project means all of them.
-SELECT sqlc.embed(store), v.project, v.secret, v.environment, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+SELECT sqlc.embed(store), v.project, v.secret, v.environment, v.version, coalesce(v.field_count, 0)::integer AS field_count, v.created_at,
+       v.certificate_ends,
        s.metadata, s.metadata_revision
 FROM store, secret_versions v JOIN secrets s USING (project, secret, environment)
 WHERE v.state = 'current' AND (@project::text = '' OR v.project = @project::text);

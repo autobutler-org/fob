@@ -16,8 +16,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318
 
 No secret value, secret name, field, project, user or URL is ever in a trace, metric or log. The one exception is the copy
 of the audit log on standard output, whose lines have `"msg":"audit"`. It names people and secrets, never values, and is
-not sent through OpenTelemetry. See [audit.md](audit.md). An environment is in
-`fob.secret.states` only, and only by a name from the server config.
+not sent through OpenTelemetry. See [audit.md](audit.md). An environment is only in `fob.secret.states` and
+`fob.secret.expiry.min`, and only by a name from the server config. The [messages about secrets](#messages-about-secrets)
+name secrets and owners too, and go to nobody but the webhook that you set.
 
 ## Metrics
 
@@ -32,7 +33,10 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.auth.denials` | counter | {denial} | `fob.auth.method`, `fob.denial.reason` | Requests refused for want of a login or a grant |
 | `fob.password.hash.wait.duration` | histogram | s | `fob.outcome` | Time spent waiting for one of the four passwords hashed at a time |
 | `fob.secret.states` | gauge | {secret} | `fob.environment`, `fob.secret.state` | Declared secrets that are not retired, read from Postgres. Every server reports the same numbers, so take the maximum over servers and not the sum. Absent while Postgres is down |
-| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, or to upload a backup |
+| `fob.secret.expiry.min` | gauge | s | `fob.environment` | Time until the first value or certificate in an environment expires, below 0 once one has. Previews are left out. Every server reports the same, so take the minimum. Absent where nothing expires |
+| `fob.scheduler.last_success` | gauge | s | `fob.work` | When work of each kind was last done with success, as a Unix time. Every server reports the same, so take the maximum. Absent for a kind that never was |
+| `fob.lease.lost` | counter | {lease} | `fob.work` | Work that a server could not save, because its lease was over and another one may have begun. Nothing breaks, but a server was paused or very slow |
+| `fob.provider.request.duration` | histogram | s | `fob.provider`, `fob.outcome` | Time to get the signing keys of an issuer, discovery included, to upload a backup, or to call the webhook or the heartbeat address |
 | `fob.backup.last_success` | gauge | s | none | When the last backup that was uploaded was taken, as a Unix time. Every server reports the same, so take the maximum. Absent before the first one |
 | `fob.audit.write.failures` | counter | {failure} | none | Entries that could not be written to the audit log. The request got an error and did nothing |
 | `fob.audit.unsealed.age` | gauge | s | none | Age of the oldest audit entry that is in no seal, 0 if there is none. Every server reports the same, so take the maximum |
@@ -57,7 +61,8 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.operation` | `read`, `write`, `check` (names, history and metadata, and `fob check`), `session`, `login`, `account`, `shape`, `environment` |
 | `fob.outcome` | `ok`; `denied` (401 and 403); `rejected` (another client mistake, an unset secret, or a `fob check` that found a required one unset, incomplete, expired or unreadable); `throttled`; `fault` (ours) |
 | `fob.auth.method` | `none`, `admin`, `password`, `github`, `kubernetes`, `host` |
-| `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups) |
+| `fob.provider` | `github`, `kubernetes`, `s3` (the storage for backups), `webhook`, `heartbeat` |
+| `fob.work` | `expire-previews`, `compare-values`, `backup`, `alerts`, `heartbeat`, `seal-audit` |
 | `fob.denial.reason` | `no_token`, `bad_token`, `bad_login`, `not_allowed`; for the token of a job, a pod or a host, `bad_jwt` (malformed, signature, algorithm, issuer, audience, or a host's that is made for too long), `expired_jwt`, `unknown_key`, `bad_claims` (it cannot take the role) |
 | `fob.environment` | An environment that a role in the server config names; `previews` for all preview environments together; `other` for the rest together |
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `expiring` (within 30 days, or expired), `stale` (its rotation is overdue), `n/a` (marked `not_applicable`) |
@@ -72,8 +77,14 @@ Alert when `fob.backup.last_success` is more than two hours old, or absent on a 
 [backups](recovery.md). Each failure logs `the backup failed and will be tried again` with an `error_type`: `storage`,
 `storage_credentials` (the secret is missing or lacks a field), `schema_newer` (upgrade this server), or one of those above.
 
-Other work in the background has no metric yet. It logs `background work failed` with an `error_type`, and warns when a
-protected value is the same as in another environment, without saying which.
+The other kinds of background work log `background work failed and will be tried again` with the kind as `work`, and an
+`error_type`: `delivery` (the webhook or the heartbeat address did not answer with a 2xx status), `alerts_address` (the
+secret with the address is missing or is not an `https://` URL), `work_overdue` (no heartbeat, because other work is late),
+`lease_lost`, or one of those above. The log also warns when a protected value is the same as in another environment,
+without saying which.
+
+Alert when `fob.secret.expiry.min` is under a few days. It and `fob.scheduler.last_success` come straight from Postgres,
+so they go on when the webhook is broken.
 
 A rise in `fob.auth.denials` is a security signal and not a failure. `db.client.connection.pending_requests` staying
 above zero means the pool is full.
@@ -81,6 +92,45 @@ above zero means the pool is full.
 Alert on any `fob.audit.write.failures`, and on `fob.audit.unsealed.age` over a minute: no server can seal the audit log.
 A server that comes across tampering logs the error `the audit log was tampered with`. Alert on that too, and run
 [`fob audit --verify`](audit.md) on a schedule, because servers do not check the whole log.
+
+## Messages about secrets
+
+Fob can tell people itself. Two addresses go into the server config, each as the name of a secret in Fob that has the URL in
+its field `value`, because whoever knows such a URL can use it:
+
+```yaml
+alerts:
+  webhook: fob/alerts-webhook/main     # gets the messages
+  heartbeat: fob/heartbeat-url/main    # is called once a minute while all is well
+```
+
+```sh
+fob set fob/alerts-webhook/main      # asks for the value
+fob set fob/heartbeat-url/main
+fob doctor --config /etc/fob/config.yaml
+```
+
+Declare both secrets in a `fob.yaml` first, as for the [credentials of the backups](recovery.md#set-up). A URL must start
+with `https://`. Redirects are not followed.
+
+The webhook gets a POST with `{"text": "..."}`, which is what Slack's incoming webhooks take. A message has a line for each
+secret with its name, environment, date and owner, and never a value. What is due together comes in one message. There is a
+line:
+
+- 30, 14, 7 and 1 days before the `expires_at` of a value, before the end of the first certificate in it, and before its
+  rotation is due by `rotate`. If a rotation comes more often than that, only the shorter warnings are sent.
+- Once a day after that date, until there is a new version or a later date.
+- Once a day for each of those secrets that has no `owner` in `fob.yaml`.
+- Once a day for each protected value that is the [same in another environment](manifest.md#the-same-value-in-two-environments).
+
+Preview environments and retired secrets are left out. If the webhook fails, the message is sent again within minutes. If a
+server dies just after it sent one, that message can come twice.
+
+**The heartbeat is how you learn that Fob has stopped.** Use a service that raises an alarm when the calls stop, such as
+Healthchecks.io or a dead man's switch of your own, and let it wait five minutes. The call is a GET, once a minute from one
+of the servers. It is made only if every kind of work was done lately: the previews, the alerts, sealing the audit log, the
+daily comparison and the hourly backup. So one that hangs or fails stops the heartbeat, though every server is healthy.
+`fob.scheduler.last_success` then shows which.
 
 ## Health endpoints
 
