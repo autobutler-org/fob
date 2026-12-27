@@ -4,8 +4,8 @@ exit 0
 usage: fob rollback [flags] <address>
 
 Write an older version of SECRET/ENV again as the newest one. Without --to, that
-is the one before the current version, or the last one if the secret was
-deleted. Nothing changes at the service the secret is for.
+is the last one before the current version that was not revoked, or the last one
+if the secret was deleted. Nothing changes at the service the secret is for.
 
 Flags:
   --expires DATE

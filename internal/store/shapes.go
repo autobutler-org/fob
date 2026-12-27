@@ -197,6 +197,15 @@ func (s *Store) ApplyShape(ctx context.Context, project string, declared shape.S
 			return err
 		}
 		changes = made
+		if len(made.Renamed) > 0 {
+			var names []string
+			for name, from := range made.Renamed {
+				names = append(names, name, from)
+			}
+			if err := refuseRotating(ctx, q, project, names); err != nil {
+				return err
+			}
+		}
 		for name, from := range made.Renamed {
 			// What an old name had before it became one is out of date.
 			replace := old.Secrets[name].RenamedTo != ""
@@ -338,12 +347,7 @@ func fit(ctx context.Context, q *db.Queries, k kek, project string, old, next sh
 		if err != nil {
 			return err
 		}
-		declared, n := next.Secrets[r.Secret], 0
-		for name, value := range v.Fields {
-			if declared.Fits(name, value.Reveal()) {
-				n++
-			}
-		}
+		n := countDeclared(next.Secrets[r.Secret].Secret, v.Fields)
 		if strict && n < len(v.Fields) {
 			return fmt.Errorf("%s: %w", a, ErrShapeMisfit)
 		}
@@ -354,6 +358,17 @@ func fit(ctx context.Context, q *db.Queries, k kek, project string, old, next sh
 		}
 	}
 	return nil
+}
+
+// countDeclared returns how many of the fields are declared and have a value of
+// their type.
+func countDeclared(declared shape.Secret, fields map[string]redact.Value) (n int) {
+	for name, value := range fields {
+		if declared.Fits(name, value.Reveal()) {
+			n++
+		}
+	}
+	return n
 }
 
 // writable returns the declaration of a, and holds the shape until the write

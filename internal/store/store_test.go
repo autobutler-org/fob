@@ -318,6 +318,10 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	if _, err := s.ApplyShape(ctx, "about", about.Normalize(), "", false); err != nil {
 		t.Fatal(err)
 	}
+	markers = append(markers, "marker-rotator-4821", "marker-settings-4821")
+	if _, err := s.StartRotation(ctx, nil, prod, 0, "marker-rotator-4821", []byte(`"marker-settings-4821"`)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.RotateKEK(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +340,7 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 	}
 
 	var dump strings.Builder
-	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_entries", "audit_seals", "audit_state", "alerts", "schema_migrations"} {
+	for _, table := range []string{"store", "secrets", "secret_versions", "sessions", "accounts", "login_limits", "shapes", "previews", "secret_reads", "jobs", "audit_entries", "audit_seals", "audit_state", "alerts", "rotations", "schema_migrations"} {
 		rows, err := pool.Query(ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			t.Fatal(err)
@@ -353,8 +357,8 @@ func TestPostgresNeverSeesPlaintext(t *testing.T) {
 		}
 	}
 	var tables int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 15 {
-		t.Errorf("%d tables (%v), but this test dumps 15: add the new one", tables, err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil || tables != 16 {
+		t.Errorf("%d tables (%v), but this test dumps 16: add the new one", tables, err)
 	}
 	sent := r.sent.String()
 	if !strings.Contains(sent, "quark") || !strings.Contains(dump.String(), "quark") {

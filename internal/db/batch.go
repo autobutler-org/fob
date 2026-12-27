@@ -119,6 +119,62 @@ func (b *ReencryptPasswordBatchResults) Close() error {
 	return b.br.Close()
 }
 
+const reencryptRotation = `-- name: ReencryptRotation :batchexec
+UPDATE rotations SET plan = $1
+WHERE project = $2 AND secret = $3 AND environment = $4 AND number = $5
+`
+
+type ReencryptRotationBatchResults struct {
+	br     pgx.BatchResults
+	tot    int
+	closed bool
+}
+
+type ReencryptRotationParams struct {
+	Plan        []byte
+	Project     string
+	Secret      string
+	Environment string
+	Number      int64
+}
+
+func (q *Queries) ReencryptRotation(ctx context.Context, arg []ReencryptRotationParams) *ReencryptRotationBatchResults {
+	batch := &pgx.Batch{}
+	for _, a := range arg {
+		vals := []interface{}{
+			a.Plan,
+			a.Project,
+			a.Secret,
+			a.Environment,
+			a.Number,
+		}
+		batch.Queue(reencryptRotation, vals...)
+	}
+	br := q.db.SendBatch(ctx, batch)
+	return &ReencryptRotationBatchResults{br, len(arg), false}
+}
+
+func (b *ReencryptRotationBatchResults) Exec(f func(int, error)) {
+	defer b.br.Close()
+	for t := 0; t < b.tot; t++ {
+		if b.closed {
+			if f != nil {
+				f(t, ErrBatchAlreadyClosed)
+			}
+			continue
+		}
+		_, err := b.br.Exec()
+		if f != nil {
+			f(t, err)
+		}
+	}
+}
+
+func (b *ReencryptRotationBatchResults) Close() error {
+	b.closed = true
+	return b.br.Close()
+}
+
 const reencryptShape = `-- name: ReencryptShape :batchexec
 UPDATE shapes SET shape = $1 WHERE project = $2
 `

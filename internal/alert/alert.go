@@ -1,5 +1,5 @@
 // Package alert tells people about secrets that need them: values that expire,
-// certificates that end, rotations that are due, and protected values that another
+// certificates that end, rotations that are due or failed, and protected values that another
 // environment has too. It decides which alerts are due, and sends them to a webhook
 // that takes what Slack's does. It also calls the heartbeat address.
 //
@@ -25,6 +25,8 @@ const (
 	// kindNoOwner is the kind of the daily alerts about secrets that are due and
 	// have no owner. Those about a deadline have the kind of the deadline.
 	kindNoOwner = "no-owner"
+	// These are about rotations that the servers do.
+	kindFailed, kindStuck = "rotation-failed", "rotation-stuck"
 	// perMessage is the most alerts in one message.
 	perMessage = 50
 	// ownerLength is the most characters of an owner in one.
@@ -66,17 +68,17 @@ type key struct {
 
 // plan returns the alerts that are due, and those sent before that no longer
 // matter.
-func plan(shapes map[string]store.Shape, last []store.Alert, now time.Time) (due []notice, forget []store.Alert) {
+func plan(shapes map[string]store.Shape, last []store.Alert, rotations map[store.Address]store.Rotation, automatic func(store.Address) bool, now time.Time) (due []notice, forget []store.Alert) {
 	before, keep := map[key]store.Alert{}, map[key]bool{}
 	for _, a := range last {
 		before[key{a.Address, a.Kind}] = a
 	}
-	var noOwner, same []notice
+	var rotated, noOwner, same []notice
 	for _, project := range slices.Sorted(maps.Keys(shapes)) {
 		for _, d := range shapes[project].Deadlines(project) {
 			n, ok := stage(d, now)
-			if !ok {
-				continue
+			if !ok || d.Kind == store.DeadlineRotation && n >= 0 && automatic(d.Address) {
+				continue // the servers get a day for what they do by themselves
 			}
 			k := key{d.Address, d.Kind}
 			keep[k] = true
@@ -93,6 +95,17 @@ func plan(shapes map[string]store.Shape, last []store.Alert, now time.Time) (due
 					})
 				}
 			}
+		}
+	}
+	for _, a := range slices.SortedFunc(maps.Keys(rotations), func(a, b store.Address) int { return strings.Compare(a.String(), b.String()) }) {
+		text, alert, ok := trouble(rotations[a], now)
+		if !ok {
+			continue
+		}
+		k := key{a, alert.Kind}
+		keep[k] = true
+		if old, ok := before[k]; !ok || old.Version != alert.Version || old.Stage != alert.Stage {
+			rotated = append(rotated, notice{text + " " + owner(shapes[a.Project].Secrets[a.Secret].Owner), alert})
 		}
 	}
 	for _, a := range last {
@@ -115,7 +128,40 @@ func plan(shapes map[string]store.Shape, last []store.Alert, now time.Time) (due
 			forget = append(forget, a)
 		}
 	}
-	return slices.Concat(due, noOwner, same), forget
+	return slices.Concat(due, rotated, noOwner, same), forget
+}
+
+// trouble returns what to say about a rotation that failed, once, or that has not
+// got on for a day, once a day. Its version is the number of the rotation.
+func trouble(r store.Rotation, now time.Time) (text string, a store.Alert, ok bool) {
+	a = store.Alert{Address: r.Address, Version: r.Number}
+	since := r.FailingSince
+	if since.IsZero() && r.State == store.RotationPublished {
+		since = r.BackupAfter
+	}
+	switch {
+	case !r.Finished() && !since.IsZero() && now.Sub(since) >= day:
+		a.Kind, a.Stage = kindStuck, -int(now.Sub(since)/day)
+		what := "tries in vain since %s to go on. Both versions still work, and the new one is current: see the servers' log and `fob rotate --status`."
+		switch r.State {
+		case store.RotationPublished:
+			what = "waits since %s for a backup that has the new version. The old one still works: see the servers' log."
+		case store.RotationFailed:
+			what = "failed, and tries in vain since %s to remove the new credential. The old one is current: see the servers' log."
+		}
+		return fmt.Sprintf("The rotation of %s in %s "+what, name(r.Address), r.Environment, date(since)), a, true
+	case r.State == store.RotationFailed && r.Reason != store.ReasonAborted:
+		a.Kind = kindFailed
+		what := "could not be saved"
+		switch store.RotationState(r.Reason) {
+		case store.RotationPlanned:
+			what = "could not be made"
+		case store.RotationCreated:
+			what = "did not work"
+		}
+		return fmt.Sprintf("%s in %s was not rotated, because the new credential %s. The old one is still current, and Fob tries again a day later.", name(r.Address), r.Environment, what), a, true
+	}
+	return "", a, false
 }
 
 func describe(d store.Deadline, stage int) string {
@@ -166,7 +212,9 @@ func owner(text string) string {
 //
 // An alert is recorded once it is sent. So one that fails is due again, and if the
 // server dies in between, someone gets it twice.
-func Run(ctx context.Context, st *store.Store, l store.Lease, webhook store.Address, observe func(ctx context.Context, took time.Duration, ok bool)) (sent int, err error) {
+//
+// automatic reports whether the servers rotate a secret by themselves.
+func Run(ctx context.Context, st *store.Store, l store.Lease, webhook store.Address, automatic func(store.Address) bool, observe func(ctx context.Context, took time.Duration, ok bool)) (sent int, err error) {
 	shapes, err := st.Shapes(ctx)
 	if err != nil {
 		return 0, err
@@ -175,7 +223,11 @@ func Run(ctx context.Context, st *store.Store, l store.Lease, webhook store.Addr
 	if err != nil {
 		return 0, err
 	}
-	due, forget := plan(shapes, last, l.At)
+	rotations, err := st.LastRotations(ctx)
+	if err != nil {
+		return 0, err
+	}
+	due, forget := plan(shapes, last, rotations, automatic, l.At)
 	if len(forget) > 0 {
 		if err := st.SaveAlerts(ctx, l, nil, forget); err != nil {
 			return 0, err

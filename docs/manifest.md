@@ -62,7 +62,8 @@ render:
 first line of the example turns it on in editors that use the YAML language server.
 
 `fob run` and `fob export` use `env` and `files`, and `fob sync` uses `dotenv` as well. `render` is checked, and nothing
-uses it yet. `rotate` makes a value show as `stale` when it is older than that; nothing rotates it. Before that date, and
+uses it yet. `rotate` makes a value show as `stale` when it is older than that. The server config says
+who replaces it then, see [rotation.md](rotation.md). Before that date, and
 before a value expires, the servers can [send a message](observability.md#messages-about-secrets) that names the `owner`.
 
 ## Starting from a .env file

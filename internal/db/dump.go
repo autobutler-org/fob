@@ -15,7 +15,7 @@ import (
 // sessions, failed logins and leases, and an archive records the schema version
 // by itself. TestEveryTableIsInTheBackupOrLeftOut fails for a table in neither.
 var (
-	backedUp = []string{"store", "secrets", "secret_versions", "accounts", "shapes", "previews", "secret_reads", "audit_entries", "audit_seals", "audit_state", "alerts"}
+	backedUp = []string{"store", "secrets", "secret_versions", "accounts", "shapes", "previews", "secret_reads", "audit_entries", "audit_seals", "audit_state", "alerts", "rotations"}
 	leftOut  = []string{"schema_migrations", "sessions", "login_limits", "jobs"}
 )
 

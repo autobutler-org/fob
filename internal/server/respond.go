@@ -11,6 +11,7 @@ import (
 
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/password"
+	"github.com/autobutler-org/fob/internal/rotate"
 	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"github.com/autobutler-org/fob/internal/telemetry"
@@ -83,6 +84,13 @@ func answerFor(ctx context.Context, err error) answer {
 		{shape.ErrConflict, answer{http.StatusConflict, rejected, "", "something in this fob.yaml is registered with another declaration already: use the registered one or another name. Only a role with `shape: full` may change it", 0}},
 		{store.ErrShapeMisfit, answer{http.StatusConflict, rejected, "", "a current value does not fit its new declaration: write one that does first, or declare a new secret", 0}},
 		{store.ErrNoExpiry, answer{http.StatusUnprocessableEntity, rejected, "", "this needs an expiry date in the future: run `fob set` with --expires, such as --expires 2030-01-31", 0}},
+		{store.ErrRotating, answer{http.StatusConflict, rejected, "", "a rotation of this secret is in progress: wait for it, or run `fob rotate --abort` to go back", 0}},
+		{store.ErrNoRotation, answer{http.StatusNotFound, rejected, "", "there is no such rotation: check the last one of a secret with `fob rotate --status`, or run `fob rotate` to start one", 0}},
+		{store.ErrRevoking, answer{http.StatusConflict, rejected, "", "too late: the old credential is being revoked, so there is nothing to go back to. Check `fob rotate --status`, and once it is done, run `fob rotate` for another", 0}},
+		{store.ErrRotationPaused, answer{http.StatusConflict, rejected, "", "rotation is paused since a restore: whoever runs the server ends that with `fob rotate --resume`", 0}},
+		{store.ErrRotationChanged, answer{http.StatusConflict, rejected, "", "the rotation went on in the meantime: look at `fob rotate --status`, then try again", 0}},
+		{rotate.ErrNoRotator, answer{http.StatusUnprocessableEntity, rejected, "", "the servers do not rotate this secret: whoever keeps the server config can name a rotator for it under rotators, or write a new value with `fob set`", 0}},
+		{rotate.ErrUnsuitable, answer{http.StatusUnprocessableEntity, rejected, "", "the random rotator needs a secret with one field, of type string: change the server config or fob.yaml", 0}},
 		{errBadShape, answer{http.StatusBadRequest, rejected, "", "the server does not accept this shape: check fob.yaml, and that the server is not older than this fob", 0}},
 		{errNoRoute, answer{http.StatusNotFound, rejected, "", "no such route", 0}},
 		{store.ErrConflict, answer{http.StatusConflict, rejected, "", "it changed since you read it: read it again, then retry", 0}},

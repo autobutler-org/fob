@@ -25,6 +25,8 @@ import (
 	"github.com/autobutler-org/fob/internal/db"
 	"github.com/autobutler-org/fob/internal/envelope"
 	"github.com/autobutler-org/fob/internal/policy"
+	"github.com/autobutler-org/fob/internal/rotate"
+	"github.com/autobutler-org/fob/internal/shape"
 	"github.com/autobutler-org/fob/internal/store"
 	"go.yaml.in/yaml/v3"
 )
@@ -50,6 +52,8 @@ type Config struct {
 	RecoveryRecipients []string `yaml:"recovery_recipients"`
 	Backup             Backup   `yaml:"backup"`
 	Alerts             Alerts   `yaml:"alerts"`
+	// Rotators says who rotates which secret, by PROJECT/SECRET/ENV.
+	Rotators map[string]rotate.Settings `yaml:"rotators"`
 	// Development marks a server that has no real secrets, and may do without
 	// recovery keys.
 	Development bool `yaml:"development"`
@@ -98,6 +102,32 @@ func (c Config) Webhook() (store.Address, bool) { return parseAddress(c.Alerts.W
 // Heartbeat returns what is called while the servers do their work. It reports
 // false when there is none.
 func (c Config) Heartbeat() (store.Address, bool) { return parseAddress(c.Alerts.Heartbeat) }
+
+// Rotations returns how to rotate each secret that the config names, with every
+// default filled in.
+func (c Config) Rotations() (map[store.Address]rotate.Settings, error) {
+	all := make(map[store.Address]rotate.Settings, len(c.Rotators))
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(c.Rotators)) {
+		a, ok := parseAddress(name)
+		settings, err := c.Rotators[name].Complete()
+		switch {
+		case !ok:
+			err = errors.Join(errors.New("name the secret as PROJECT/SECRET/ENV"), err)
+		case shape.IsPreview(a.Environment):
+			err = errors.Join(errors.New("nothing is rotated in a preview environment"), err)
+		}
+		if settings.Automatic() {
+			settings.NeedsBackup = c.Backup.Bucket != nil
+			if !settings.NeedsBackup && !c.Development {
+				err = errors.Join(err, errors.New("this needs backup.bucket: an old credential is only revoked once a backup has the new one"))
+			}
+		}
+		errs = append(errs, prefix("rotators: "+name, err))
+		all[a] = settings
+	}
+	return all, errors.Join(errs...)
+}
 
 func (a Alerts) validate() error {
 	var errs []error
@@ -259,7 +289,8 @@ func (c Config) validate() error {
 			errs = append(errs, errors.New("backup.bucket needs recovery_recipients: make keys with `fob keys recovery`"))
 		}
 	}
-	errs = append(errs, c.Alerts.validate())
+	_, err = c.Rotations()
+	errs = append(errs, c.Alerts.validate(), err)
 	for _, name := range slices.Sorted(maps.Keys(c.Issuers)) {
 		errs = append(errs, prefix("issuers: "+name, errors.Join(checkIssuerName(name), c.Issuers[name].validate())))
 	}

@@ -83,7 +83,12 @@ func (a Address) validate() error {
 // The version states. Only one version of a secret is current. After Delete
 // none is.
 const (
+	// statePending is a new credential that a rotation has not published yet.
+	// Nobody can read it.
+	statePending   = "pending"
 	stateCurrent   = "current"
+	statePrevious  = "previous"
+	stateRevoked   = "revoked" // by a rotation
 	stateDestroyed = "destroyed"
 )
 
@@ -178,6 +183,9 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 			return fmt.Errorf("%s is at version %d, not %d: %w", a, row.LatestVersion, cas, ErrConflict)
 		}
 		number = row.LatestVersion + 1
+		if err := refuseWhileRotating(ctx, q, a); err != nil {
+			return err
+		}
 		if err := insertVersion(ctx, q, k, a, number, plaintext, len(fields), nil); err != nil {
 			return err
 		}
@@ -201,6 +209,15 @@ func (s *Store) Put(ctx context.Context, a Address, fields map[string]redact.Val
 // secret whose row the caller has locked. created is when the value was made, or
 // nil for now.
 func insertVersion(ctx context.Context, q *db.Queries, k kek, a Address, number int64, plaintext []byte, n int, created *time.Time) error {
+	if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
+		return err
+	}
+	return addVersion(ctx, q, k, a, stateCurrent, number, plaintext, n, created)
+}
+
+// addVersion is insertVersion for a version in any state. It leaves the others
+// as they are.
+func addVersion(ctx context.Context, q *db.Queries, k kek, a Address, state string, number int64, plaintext []byte, n int, created *time.Time) error {
 	dataKey := envelope.NewKey()
 	wrapped, err := envelope.Seal(k.key, k.bind(envelope.PurposeDataKey, a, number), dataKey.Reveal())
 	if err != nil {
@@ -210,11 +227,8 @@ func insertVersion(ctx context.Context, q *db.Queries, k kek, a Address, number 
 	if err != nil {
 		return err
 	}
-	if _, err := q.DemoteCurrent(ctx, db.DemoteCurrentParams(a)); err != nil {
-		return err
-	}
-	if err := q.InsertCurrentVersion(ctx, db.InsertCurrentVersionParams{
-		Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number,
+	if err := q.InsertVersion(ctx, db.InsertVersionParams{
+		Project: a.Project, Secret: a.Secret, Environment: a.Environment, Version: number, State: state,
 		KekID: k.id, WrappedKey: wrapped, Fields: sealed, FieldCount: int32(n), CreatedAt: created,
 	}); err != nil {
 		return err
@@ -232,9 +246,14 @@ func (s *Store) GetVersion(ctx context.Context, a Address, number int64) (Versio
 	if number < 1 {
 		return Version{}, fmt.Errorf("%w version %d: versions start at 1", ErrInvalid, number)
 	}
-	return s.read(ctx, a, number)
+	v, err := s.read(ctx, a, number)
+	if err == nil && v.State == statePending {
+		return Version{}, fmt.Errorf("%s version %d is not published yet: %w", a, number, ErrNotFound)
+	}
+	return v, err
 }
 
+// read also returns a pending version, which is for the rotation that made it.
 func (s *Store) read(ctx context.Context, a Address, number int64) (Version, error) {
 	if err := a.validate(); err != nil {
 		return Version{}, err
@@ -468,6 +487,9 @@ func (s *Store) remove(ctx context.Context, a Address, f func(*db.Queries) (int6
 		if _, err := q.LockSecret(ctx, db.LockSecretParams(a)); errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
+			return err
+		}
+		if err := refuseWhileRotating(ctx, q, a); err != nil {
 			return err
 		}
 		n, err := f(q)

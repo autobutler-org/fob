@@ -35,6 +35,7 @@ type instruments struct {
 	poolTimeouts      metric.Int64Counter
 	auditFailures     metric.Int64Counter
 	leasesLost        metric.Int64Counter
+	rotations         metric.Int64Counter
 }
 
 func newInstruments(m metric.Meter) (*instruments, error) {
@@ -69,6 +70,7 @@ func newInstruments(m metric.Meter) (*instruments, error) {
 		poolTimeouts:      counter("db.client.connection.timeouts", "{timeout}", "Requests that gave up waiting for a connection."),
 		auditFailures:     counter("fob.audit.write.failures", "{failure}", "Entries that could not be written to the audit log."),
 		leasesLost:        counter("fob.lease.lost", "{lease}", "Work whose lease ended before it did."),
+		rotations:         counter("fob.rotation.runs", "{rotation}", "Rotations that ended, by how."),
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("create the instruments: %w", err)
@@ -200,6 +202,47 @@ func (t *Telemetry) WatchWork(kinds []string, last func(context.Context) (map[st
 		}))
 	if err != nil {
 		return fmt.Errorf("create the work gauge: %w", err)
+	}
+	return nil
+}
+
+// RotationRun counts a rotation that ended. rotator and result are words from the
+// code.
+func (t *Telemetry) RotationRun(ctx context.Context, rotator, result string) {
+	t.rotated(ctx, 1, rotator, result)
+}
+
+func (t *Telemetry) rotated(ctx context.Context, n int64, rotator, result string) {
+	t.instruments.rotations.Add(context.WithoutCancel(ctx), n, metric.WithAttributes(attribute.String("fob.rotator", rotator), attribute.String("fob.rotation.result", result)))
+}
+
+// WatchRotation reports, at each collection, how many rotations wait for a server
+// and for how long the first of them has. While backlog fails nothing is reported.
+func (t *Telemetry) WatchRotation(rotators, results []string, backlog func(context.Context) (waiting int, lag time.Duration, err error)) error {
+	for _, rotator := range rotators {
+		for _, result := range results {
+			t.rotated(context.Background(), 0, rotator, result) // so that the first one shows as a rise
+		}
+	}
+	m := t.instruments.meter
+	due, err1 := m.Int64ObservableGauge("fob.rotation.due", metric.WithUnit("{rotation}"), metric.WithDescription("Rotations that wait for a server."))
+	lag, err2 := m.Float64ObservableGauge("fob.rotation.lag", metric.WithUnit("s"), metric.WithDescription("How long the first of the rotations that wait has done so."))
+	if err := errors.Join(err1, err2); err != nil {
+		return fmt.Errorf("create the rotation gauges: %w", err)
+	}
+	_, err := m.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		ctx, cancel := context.WithTimeout(ctx, queryTimeout)
+		defer cancel()
+		waiting, longest, err := backlog(ctx)
+		if err != nil {
+			return nil //nolint:nilerr // its text can name secrets, and the queries' own metrics show the failure
+		}
+		o.ObserveInt64(due, int64(waiting))
+		o.ObserveFloat64(lag, longest.Seconds())
+		return nil
+	}, due, lag)
+	if err != nil {
+		return fmt.Errorf("register the rotation gauges: %w", err)
 	}
 	return nil
 }

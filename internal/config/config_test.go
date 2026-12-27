@@ -73,6 +73,28 @@ func TestRecoveryKeysAreRequired(t *testing.T) {
 	}
 }
 
+func TestRotators(t *testing.T) {
+	const rotators = "rotators:\n  demo/key/prod: {with: random, grace: 2d}\n  demo/api/prod: {with: external}\n"
+	key, api := store.Address{Project: "demo", Secret: "key", Environment: "prod"}, store.Address{Project: "demo", Secret: "api", Environment: "prod"}
+	public, _, err := backup.NewRecoveryKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, needsBackup := range map[string]bool{valid + rotators: false, valid + rotators + bucket + "recovery_recipients: [" + public + "]\n": true} {
+		cfg, err := config.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := cfg.Rotations()
+		if got := all[key]; err != nil || len(all) != 2 || got.NeedsBackup != needsBackup || got.Grace != "2d" || got.Length == 0 {
+			t.Errorf("Rotations = %+v, %v", all, err)
+		}
+		if all[api].Automatic() || all[api].NeedsBackup {
+			t.Errorf("the external one = %+v", all[api])
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	cfg, err := config.Parse([]byte(valid))
 	if err != nil {
@@ -109,6 +131,12 @@ func TestParse(t *testing.T) {
 		{"bad region", "tls:", strings.Replace(bucket, "name:", "region: A/b, name:", 1) + "tls:", "name of a region"},
 		{"a URL in place of a secret", "tls:", "alerts: {webhook: https://hooks.example.com/x}\ntls:", "alerts.webhook must name the secret"},
 		{"bad heartbeat", "tls:", "alerts: {heartbeat: fob/heartbeat}\ntls:", "alerts.heartbeat must name the secret"},
+		{"a rotator for no secret", "tls:", "rotators: {demo/key: {with: random}}\ntls:", "rotators: demo/key: name the secret as PROJECT/SECRET/ENV"},
+		{"a rotator for a preview", "tls:", "rotators: {demo/key/preview-1: {with: random}}\ntls:", "preview environment"},
+		{"unknown rotator", "tls:", "rotators: {demo/key/prod: {with: magic}}\ntls:", "use random or external"},
+		{"unknown setting", "tls:", "rotators: {demo/key/prod: {with: random, needs_backup: false}}\ntls:", `unknown key "needs_backup"`},
+		{"weak random value", "tls:", "rotators: {demo/key/prod: {with: random, length: 8}}\ntls:", "128 random bits"},
+		{"rotation without backups", "development: true", "rotators: {demo/key/prod: {with: random}}", "this needs backup.bucket"},
 		{"bad secret", "tls:", strings.Replace(bucket, "fob/backup/main", "fob/backup", 1) + "tls:", "PROJECT/SECRET/ENV"},
 		{"bad recovery key", "tls:", "recovery_recipients: [age1pq1]\ntls:", "recovery_recipients: number 1 is not"},
 		{"second document", "roles:", "---\nroles:", "more than one YAML document"},

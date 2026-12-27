@@ -109,7 +109,7 @@ What is different afterwards:
 - **No old session works.** Everyone logs in again, with the password they had at the time of the backup. Setup codes
   that were not used yet stop working: `fob user reset` makes another. Counts of failed logins start again.
 - **Rotation is paused** until `fob rotate --resume`, so that the copy cannot replace credentials that the original store
-  still uses. This release has no rotation yet; the pause is for the release that does.
+  still uses. See [rotation.md](rotation.md).
 - What was written after the backup is gone. That includes a disabled account or a changed password, so do those again.
 - The audit log ends at the backup and goes on from there. New entries use numbers again that lost entries had: tell them
   apart by their time when you compare with [the copy](audit.md#the-copy).

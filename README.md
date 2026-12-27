@@ -35,6 +35,7 @@ fob get db/dev
 fob get db/prod#password        # one field of a secret that has several
 fob history db/dev
 fob rollback db/dev
+fob rotate session-key/prod     # replaces it now; the servers do so on a schedule
 fob doctor
 ```
 
@@ -44,7 +45,7 @@ A GitHub Actions job or a Kubernetes pod logs in with no stored password: `fob l
 A Linux host logs in with a key that never leaves it: `fob host-key create` makes one.
 
 [docs/manifest.md](docs/manifest.md) describes `fob.yaml`, [docs/server.md](docs/server.md) says how to run a server, [docs/keys.md](docs/keys.md) how to keep its keys,
-[docs/recovery.md](docs/recovery.md) how to back it up and restore it, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
+[docs/recovery.md](docs/recovery.md) how to back it up and restore it, [docs/rotation.md](docs/rotation.md) how to rotate secrets, [docs/audit.md](docs/audit.md) what the audit log records, and [docs/observability.md](docs/observability.md) what a server reports.
 
 ## What the post-quantum claim covers
 

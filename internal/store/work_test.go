@@ -101,6 +101,13 @@ func TestPausedServerSavesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(t, pool, `UPDATE previews SET expires_at = now()`)
+	if _, err := paused.StartRotation(ctx, nil, app("token", "prod"), 0, "random", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	rotation, err := paused.LastRotation(ctx, app("token", "prod"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	alert := []store.Alert{{Address: app("token", "prod"), Kind: store.DeadlineExpiry, Version: 1}}
 	for name, c := range map[string]struct {
 		work string
@@ -110,14 +117,20 @@ func TestPausedServerSavesNothing(t *testing.T) {
 		"comparison":   {store.WorkCompare, func(l store.Lease) error { _, err := paused.CompareAll(ctx, l); return err }},
 		"certificates": {store.WorkAlerts, func(l store.Lease) error { return paused.InspectCertificates(ctx, l) }},
 		"alerts":       {store.WorkAlerts, func(l store.Lease) error { return paused.SaveAlerts(ctx, l, alert, nil) }},
-		"a call":       {store.WorkHeartbeat, func(l store.Lease) error { return paused.Holds(ctx, l) }},
-		"the end":      {store.WorkBackup, func(l store.Lease) error { return paused.Finish(ctx, l, time.Now()) }},
+		"a rotation":   {store.WorkRotate, func(l store.Lease) error { _, err := paused.RetryRotation(ctx, l, rotation); return err }},
+		"a new rotation": {store.WorkRotate, func(l store.Lease) error {
+			_, err := paused.StartRotation(ctx, &l, app("token", "dev"), 1, "random", []byte(`{}`))
+			return err
+		}},
+		"a call":  {store.WorkHeartbeat, func(l store.Lease) error { return paused.Holds(ctx, l) }},
+		"the end": {store.WorkBackup, func(l store.Lease) error { return paused.Finish(ctx, l, time.Now()) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := func() (all string) {
 				t.Helper()
 				if err := pool.QueryRow(ctx, `SELECT concat((SELECT string_agg(j::text, ' ' ORDER BY name) FROM jobs j), (SELECT count(*) FROM previews),
-					(SELECT string_agg(a::text, ' ') FROM alerts a), (SELECT count(certificate_ends) FROM secret_versions))`).Scan(&all); err != nil {
+					(SELECT string_agg(a::text, ' ') FROM alerts a), (SELECT count(certificate_ends) FROM secret_versions),
+					(SELECT string_agg(r::text, ' ' ORDER BY environment) FROM rotations r), (SELECT count(*) FROM audit_entries))`).Scan(&all); err != nil {
 					t.Fatal(err)
 				}
 				return all

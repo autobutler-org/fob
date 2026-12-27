@@ -90,6 +90,7 @@ func routes() []route {
 	const (
 		data     = " /v1/secret/data/{project}/{secret}/{environment}"
 		metadata = " /v1/secret/metadata/{project}/{secret}/{environment}"
+		rotation = " /v1/fob/rotations/{project}/{secret}/{environment}"
 	)
 	return []route{
 		{"GET" + data, opRead, "read", (*Server).readSecret, false},
@@ -107,6 +108,9 @@ func routes() []route {
 		{"GET /v1/fob/projects/{project}/environments", opEnvironment, "env.list", (*Server).listEnvironments, false},
 		{"POST /v1/fob/projects/{project}/environments", opEnvironment, "env.create", (*Server).createPreview, false},
 		{"DELETE /v1/fob/projects/{project}/environments/{environment}", opEnvironment, "env.delete", (*Server).deletePreview, false},
+		{"POST" + rotation, opRotation, "rotation.start", (*Server).startRotation, false},
+		{"GET" + rotation, opRotation, "rotation.show", (*Server).readRotation, false},
+		{"DELETE" + rotation, opRotation, "rotation.abort", (*Server).abortRotation, false},
 		{"GET /v1/auth/token/lookup-self", opSession, "session.show", (*Server).lookupSelf, false},
 		{"POST /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},
 		{"PUT /v1/auth/token/revoke-self", opSession, "logout", (*Server).revokeSelf, false},

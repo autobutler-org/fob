@@ -1,0 +1,208 @@
+// Package rotate replaces credentials on a schedule. A Worker takes each rotation
+// from one saved state to the next, and a Rotator is how one kind of credential
+// is made, tried and revoked.
+//
+// It keeps nothing: the store has the state, and any server can go on where
+// another one stopped. It has no clock of its own but for how long a call may
+// take. Its errors never go into a log or a metric, because those of a service
+// can hold anything.
+package rotate
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"math"
+	"math/big"
+	"strings"
+	"time"
+
+	"github.com/autobutler-org/fob/internal/redact"
+	"github.com/autobutler-org/fob/internal/shape"
+	"github.com/autobutler-org/fob/internal/store"
+)
+
+// The kinds of rotator.
+const (
+	// KindRandom makes a random value.
+	KindRandom = "random"
+	// KindExternal is for what a workflow or a person rotates. Fob only tells
+	// when that is late.
+	KindExternal = "external"
+)
+
+// Kinds lists every kind.
+func Kinds() []string { return []string{KindRandom, KindExternal} }
+
+var (
+	// ErrUnsuitable is returned for a secret that its rotator cannot rotate.
+	ErrUnsuitable = errors.New("the random rotator is for a secret with one field of type string")
+	// ErrNoRotator is returned for a secret that Fob does not rotate.
+	ErrNoRotator = errors.New("this server has no rotator for it")
+	// ErrCall is returned for whatever error a Rotator had.
+	ErrCall = errors.New("the rotator failed")
+)
+
+const (
+	defaultGrace    = "24h"
+	defaultLength   = 43
+	defaultAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	// minBits is the least randomness of a value.
+	minBits   = 128
+	maxLength = 4096
+)
+
+// Settings say how to rotate one secret in one environment. They come from the
+// server config, and a rotation keeps those it began with.
+type Settings struct {
+	With string `json:"with" yaml:"with"`
+	// Grace is how long the old credential goes on working.
+	Grace string `json:"grace,omitempty" yaml:"grace"`
+	// Length and Alphabet are for random values.
+	Length   int    `json:"length,omitempty"   yaml:"length"`
+	Alphabet string `json:"alphabet,omitempty" yaml:"alphabet"`
+	// NeedsBackup is set unless the servers make no backups. The old credential
+	// is then kept until a backup has the new one.
+	NeedsBackup bool `json:"needs_backup,omitempty" yaml:"-"`
+}
+
+// Automatic reports whether Fob does the rotation itself.
+func (s Settings) Automatic() bool { return s.With != KindExternal }
+
+// Complete fills in defaults and returns every mistake.
+func (s Settings) Complete() (Settings, error) {
+	switch s.With {
+	case KindExternal:
+		if s != (Settings{With: KindExternal}) {
+			return s, errors.New("external takes no other settings: the workflow that rotates the secret has them")
+		}
+		return s, nil
+	case KindRandom:
+	default:
+		return s, fmt.Errorf("with: %q is not a rotator: use %s", s.With, strings.Join(Kinds(), " or "))
+	}
+	var errs []error
+	if s.Grace == "" {
+		s.Grace = defaultGrace
+	}
+	if _, ok := shape.ParsePeriod(s.Grace); !ok {
+		errs = append(errs, errors.New("grace: use a number of hours or days, such as 24h or 7d"))
+	}
+	if s.Length == 0 {
+		s.Length = defaultLength
+	}
+	if s.Alphabet == "" {
+		s.Alphabet = defaultAlphabet
+	}
+	seen := map[rune]bool{}
+	for _, c := range s.Alphabet {
+		if c < '!' || c > '~' || seen[c] {
+			errs = append(errs, errors.New("alphabet: list each character once, from the visible ones of ASCII"))
+			break
+		}
+		seen[c] = true
+	}
+	if bits := float64(s.Length) * math.Log2(float64(len(s.Alphabet))); s.Length < 0 || s.Length > maxLength || bits < minBits {
+		errs = append(errs, fmt.Errorf("length: a value needs at least %d random bits, such as 22 letters and digits, and at most %d characters", minBits, maxLength))
+	}
+	return s, errors.Join(errs...)
+}
+
+// Job is what a Rotator gets to know about a rotation.
+type Job struct {
+	// ID is what a new credential is named after.
+	ID string
+	store.Address
+	Settings Settings
+	// Old are the fields of the version that is replaced, or nil if they are
+	// gone.
+	Old Fields
+}
+
+// Fields is the content of one version of a secret.
+type Fields = map[string]redact.Value
+
+// Rotator is one way to replace a credential. Each method can be called again
+// after it worked, and may be called by a server that was paused and has lost its
+// lease while others went on. So none may do harm then. What is gone already
+// counts as removed.
+//
+// A context ends well before the lease does. Wait for no longer than that.
+type Rotator interface {
+	// Create makes a credential named after j.ID and returns it. An earlier call
+	// may have made one that was not saved. Create must not remove that, since
+	// it may be another server's and in use by now: Sweep does.
+	Create(ctx context.Context, j Job) (Fields, error)
+	// Verify uses made for real. An error means that it does not work, or not
+	// yet.
+	Verify(ctx context.Context, j Job, made Fields) error
+	// Revoke makes j.Old stop working.
+	Revoke(ctx context.Context, j Job) error
+	// Remove undoes Create after a rotation failed. made is nil if it was never
+	// saved.
+	Remove(ctx context.Context, j Job, made Fields) error
+	// Sweep removes every credential named after j.ID other than keep, which is
+	// nil for none. It is called up to a month after the rotation.
+	Sweep(ctx context.Context, j Job, keep Fields) error
+}
+
+// Automatic lists the kinds that Fob does itself.
+func Automatic() []string { return []string{KindRandom} }
+
+// Rotators returns the rotator of each of them.
+func Rotators() map[string]Rotator { return map[string]Rotator{KindRandom: random{}} }
+
+// random has nobody to tell about a new value: services ask Fob for both versions
+// until the grace period ends. So there is nothing to revoke or to sweep.
+type random struct{}
+
+func (random) Create(_ context.Context, j Job) (Fields, error) {
+	if len(j.Old) != 1 {
+		return nil, ErrUnsuitable
+	}
+	size := big.NewInt(int64(len(j.Settings.Alphabet)))
+	value := make([]byte, j.Settings.Length)
+	for i := range value {
+		n, err := rand.Int(rand.Reader, size)
+		if err != nil {
+			return nil, err
+		}
+		value[i] = j.Settings.Alphabet[n.Int64()]
+	}
+	made := Fields{}
+	for name := range j.Old {
+		made[name] = redact.New(value)
+	}
+	return made, nil
+}
+
+func (random) Verify(_ context.Context, j Job, made Fields) error {
+	if len(made) != len(j.Old) {
+		return ErrUnsuitable
+	}
+	return nil
+}
+
+func (random) Revoke(context.Context, Job) error         { return nil }
+func (random) Remove(context.Context, Job, Fields) error { return nil }
+func (random) Sweep(context.Context, Job, Fields) error  { return nil }
+
+// suitable checks what can be known before a rotation begins.
+func suitable(s Settings, declared shape.Secret) error {
+	if s.With != KindRandom {
+		return nil
+	}
+	if len(declared.Fields) != 1 {
+		return ErrUnsuitable
+	}
+	for _, t := range declared.Fields {
+		if t != shape.String {
+			return ErrUnsuitable
+		}
+	}
+	return nil
+}
+
+// day is how long the schedule waits after a rotation that failed or was aborted.
+const day = 24 * time.Hour

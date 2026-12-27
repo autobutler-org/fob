@@ -155,44 +155,6 @@ func readIdentities(path string) ([]age.Identity, error) {
 	return identities, nil
 }
 
-func rotateCommand() command {
-	const name = "rotate"
-	return command{
-		name:    name,
-		summary: "End the pause of rotation after a restore.",
-		about: `A restored store does not rotate credentials, so that it cannot replace those that
-the original store still uses. With --resume, end that pause, once no server
-runs on the original any more. It uses the database and the root key directly.
-
-This release does not rotate anything by itself yet.`,
-		setup: func(fs *flag.FlagSet) runner {
-			path := configFlag(fs)
-			resume := fs.Bool("resume", false, "let the servers rotate again (required)")
-			return func(ctx context.Context, _ []string, s streams) int {
-				if !*resume {
-					return usageError(s, name, "missing --resume")
-				}
-				return withStore(ctx, s, name, *path, func(_ config.Config, st *store.Store) error {
-					var paused bool
-					err := st.Do(ctx, store.Operator("rotation.resume"), func(st *store.Store) (err error) {
-						paused, err = st.ResumeRotation(ctx)
-						return err
-					})
-					if err != nil {
-						return err
-					}
-					if paused {
-						fmt.Fprintln(s.out, "Rotation is no longer paused.")
-					} else {
-						fmt.Fprintln(s.out, "Rotation was not paused. Nothing to do.")
-					}
-					return nil
-				})
-			}
-		},
-	}
-}
-
 func keysRecoveryCommand() command {
 	const name = "keys recovery"
 	return command{

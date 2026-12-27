@@ -69,6 +69,12 @@ func (s *site) worker(t *testing.T) (*Server, *syncBuffer) {
 	}
 	t.Cleanup(func() { _ = tel.Shutdown(context.WithoutCancel(t.Context())) })
 	w := &Server{store: s.store, telemetry: tel, roles: s.cfg.Roles}
+	if w.rotators, err = s.cfg.Rotations(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.watchRotation(); err != nil {
+		t.Fatal(err)
+	}
 	w.alerts.webhook, w.alerts.sends = s.cfg.Webhook()
 	w.alerts.heartbeat, w.alerts.beats = s.cfg.Heartbeat()
 	if err := tel.WatchSecrets(w.countSecrets); err != nil {
@@ -134,7 +140,7 @@ func TestHeartbeatNeedsAllWork(t *testing.T) {
 		t.Error("a second heartbeat within the minute")
 	}
 	for _, late := range []struct{ kind, by string }{
-		{store.WorkPreviews, "16 minutes"}, {store.WorkCompare, "27 hours"}, {store.WorkBackup, "3 hours"}, {store.WorkAlerts, "16 minutes"}, {store.WorkSeal, "6 minutes"},
+		{store.WorkPreviews, "16 minutes"}, {store.WorkCompare, "27 hours"}, {store.WorkBackup, "3 hours"}, {store.WorkAlerts, "16 minutes"}, {store.WorkRotate, "16 minutes"}, {store.WorkSeal, "6 minutes"},
 	} {
 		site.exec(t, `UPDATE jobs SET ran_at = now() - $2::interval WHERE name = $1`, late.kind, late.by)
 		beat(0, late.kind+" is late")
