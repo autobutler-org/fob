@@ -112,3 +112,51 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check/vuln
+
+  # The chart, the alert rules and the action, without a cluster.
+  packaging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test/chart
+      - run: make test/action
+      - run: make test/rules
+      - run: shellcheck packaging/*/*.sh
+
+  # An install, more servers, killed pods and an upgrade from the previous
+  # release, while clients read and write.
+  kind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the previous release is built from its tag
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install kind
+        run: |
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check
+          sudo install "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - run: make test/kind
+
+  # The systemd unit and the Linux guides, in virtual machines with a TPM2 and
+  # without.
+  systemd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update --quiet=2 && sudo apt-get install --yes --quiet=2 --no-install-recommends qemu-system-x86 qemu-utils swtpm
+      # Without KVM the machines would take an hour to start.
+      - run: sudo chmod 666 /dev/kvm
+      - run: make test/systemd

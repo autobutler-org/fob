@@ -1,0 +1,17 @@
+name: Install fob
+description: Install a release of fob, after checking that it was built from this repository
+inputs:
+  version:
+    description: The release to install, such as v0.1.0. There is no default, so that a new one changes nothing by itself
+    required: true
+  token:
+    description: A token to download the release and its attestation with
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/packaging/action/install.sh"'
+      env:
+        FOB_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}

@@ -1,0 +1,54 @@
+# Guide: https://github.com/autobutler-org/fob/blob/main/docs/digitalocean.md
+
+image:
+  repository: ghcr.io/autobutler-org/fob
+  # A released chart has the digest of its image here. From a checkout, set it.
+  digest: ""
+
+replicas: 2
+
+# Secrets that must exist in the release's namespace before it is installed.
+secrets:
+  tls: fob-tls                       # tls.crt, tls.key
+  rootKey: fob-root-key              # the files that rootKeys names
+  database: fob-database             # url: the servers' role; ca.crt if the URL has sslrootcert
+  ownerDatabase: fob-owner-database  # the same, for the role that owns the tables; only the migration has it
+
+# Files in secrets.rootKey. The first is the key that the store is under now, and
+# there is a second one only while it is changed, see docs/keys.md.
+rootKeys: [root.key]
+
+# The Postgres role in secrets.database. The migration gives it what it needs.
+# Empty if it is the owner itself, which could then change the audit log.
+serverRole: fob_server
+
+# The rest of the server config, see docs/server.md. The chart sets the
+# addresses to listen on and the paths of files. recovery_recipients is required.
+config:
+  database:
+    pool: 5  # each server opens one more; (replicas + 1) * (pool + 1) must fit in Postgres
+
+service:
+  type: ClusterIP  # LoadBalancer to reach it from outside; it passes TCP through
+  port: 443
+  nodePort: null
+  annotations: {}
+  loadBalancerSourceRanges: []
+
+networkPolicy:
+  enabled: true
+  # Who may connect, as NetworkPolicyPeers. Empty for everyone who can reach it.
+  clients: []
+  # Who may read the metrics, on port 9090, which has no login. Empty for nobody.
+  metrics: []
+  # Where servers may connect to besides DNS: issuers and buckets, Postgres,
+  # DigitalOcean's Postgres, and the Kubernetes API.
+  egressPorts: [443, 5432, 25060, 6443]
+
+resources:
+  requests: {cpu: 100m, memory: 192Mi}
+  limits: {memory: 512Mi}  # four passwords hashed at a time take 256Mi
+
+imagePullSecrets: []
+nodeSelector: {}
+tolerations: []

@@ -1,0 +1,36 @@
+# A throwaway Postgres with TLS. Its data goes when the pod does.
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      securityContext: {fsGroup: 999}
+      containers:
+        - name: postgres
+          image: postgres:18
+          args: [-c, ssl=on, -c, ssl_cert_file=/tls/tls.crt, -c, ssl_key_file=/tls/tls.key]
+          env:
+            - {name: POSTGRES_USER, value: fob}
+            - {name: POSTGRES_DB, value: fob}
+            - {name: POSTGRES_PASSWORD_FILE, value: /passwords/owner}
+          readinessProbe:
+            exec: {command: [pg_isready, --host, 127.0.0.1, --username, fob]}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: tls, mountPath: /tls}
+            - {name: passwords, mountPath: /passwords}
+            - {name: roles, mountPath: /docker-entrypoint-initdb.d}
+      volumes:
+        - {name: tls, secret: {secretName: postgres-tls, defaultMode: 0640}}
+        - {name: passwords, secret: {secretName: postgres-passwords, defaultMode: 0440}}
+        - {name: roles, configMap: {name: postgres-roles}}

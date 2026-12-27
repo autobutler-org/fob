@@ -70,10 +70,39 @@ A test fails when the server exports a metric or an attribute that is not in thi
 | `fob.secret.state` | `set`, `unset`, `incomplete` (some declared fields have no value), `expiring` (within 30 days, or expired), `stale` (its rotation is overdue), `n/a` (marked `not_applicable`) |
 | `error.type` | On a request, set only for a fault: `database_unavailable`, `decrypt`, `root_key`, `session_key`, `audit`, `issuer_unavailable`, `stopping`, `internal`, `panic`. On a query: `canceled`, `timeout`, `database`, `connection` |
 
-## Alerts
+## Objectives
 
-Only `fault` counts against availability, so bad requests cannot use up an error budget. A dead server reports nothing:
-probe `/v1/fob/health` from outside as well.
+| Objective | Over 30 days | Counts |
+| --- | --- | --- |
+| Availability | 99.9% of operations do not end in a `fault` | `ok` and `fault` |
+| Latency | 99% end within 0.1 s | `read`, `write`, `check` and `session` that ended `ok`. A login hashes a password, which is slow on purpose |
+
+What was `denied`, `rejected` or `throttled` is on neither side of the availability objective. Bad requests cannot use up the
+budget, and a flood of them cannot hide a fault.
+
+## Dashboard, alerts and the outside probe
+
+[packaging/monitoring](../packaging/monitoring) has them, and each release has them in `fob-packaging.tar.gz`:
+
+| File | Use |
+| --- | --- |
+| `dashboard.json` | Import it into Grafana. Latency, traffic, errors and saturation, with the state of the servers |
+| `rules.yaml` | Prometheus rules: both objectives, alerts on how fast their budgets burn, and the alerts below |
+| `blackbox.yaml` | A module for the blackbox exporter, 0.27 or newer, which probes `/v1/fob/health` |
+| `prometheus.yaml` | An example of the scrape jobs. The rules expect the probe's job to be called `fob-probe` |
+
+A dead server reports nothing by itself, so **run the probe somewhere else than Fob**. The probe also warns 14 days before the
+certificate expires.
+
+An alert pages when the budget of a month would be gone within five days, and makes a ticket when it would not last the month.
+`make test/rules` tests the rules, and a test fails when the dashboard or a rule uses a metric that is not in the table
+above.
+
+`fob.replicas` and `fob.replica.configs` come from a list in Postgres that each server renews every 15 seconds. `fob
+doctor --config` reads the same list and says which servers differ. A server that cannot renew its entry logs `the list of
+servers was not updated` and goes on.
+
+## Alerts
 
 Alert when `fob.backup.last_success` is more than two hours old, or absent on a server that should make
 [backups](recovery.md). Each failure logs `the backup failed and will be tried again` with an `error_type`: `storage`,
