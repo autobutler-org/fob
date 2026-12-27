@@ -26,7 +26,7 @@ serverRole: fob_server
 # addresses to listen on and the paths of files. recovery_recipients is required.
 config:
   database:
-    pool: 5  # each server opens one more; (replicas + 1) * (pool + 1) must fit in Postgres
+    pool: 5  # each server opens up to four more; (replicas + 1) * (pool + 4) must fit in Postgres
 
 service:
   type: ClusterIP  # LoadBalancer to reach it from outside; it passes TCP through

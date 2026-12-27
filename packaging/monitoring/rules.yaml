@@ -157,3 +157,18 @@ groups:
         annotations:
           summary: Fob's requests wait for a database connection
           description: "Look for slow queries, then raise database.pool if fob doctor --config says that Postgres has room."
+      - alert: FobSecretExpires
+        expr: |
+          min by (job, fob_environment) (fob_secret_expiry_min_seconds) < 3 * 86400
+        labels: {severity: ticket}
+        annotations:
+          summary: A secret in {{ $labels.fob_environment }} expires within three days, or has
+          description: "fob status shows which one. Fob's own messages name it too, if alerts.webhook is set."
+      - alert: FobWorkOverdue
+        expr: |
+          time() - max by (job, fob_work) (fob_scheduler_last_success_seconds{fob_work=~"alerts|expire-previews|seal-audit"}) > 900
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "No server has done this work for a quarter of an hour: {{ $labels.fob_work }}"
+          description: "Look for \"background work failed\" with that word as work in the logs."

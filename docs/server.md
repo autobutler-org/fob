@@ -54,7 +54,7 @@ The database URL needs `sslmode=verify-full`. One on the same machine can have `
 Each server opens up to four more connections than `pool`: one for sealing [the audit log](audit.md) and three for the other
 work in the background, so that requests never wait for either.
 
-So Postgres has to allow (servers + 1) × (`pool` + 1) connections: a rollout has one more server for a while. `fob doctor
+So Postgres has to allow (servers + 1) × (`pool` + 4) connections: a rollout has one more server for a while. `fob doctor
 --config` compares this with the limits of Postgres, less what others use.
 
 `fob doctor --config` also checks what the servers that run now have in common, the certificate, the keys, each issuer,

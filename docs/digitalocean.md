@@ -28,8 +28,9 @@ SQL
 
 Connect to Postgres itself and not to a connection pool of DigitalOcean's: Fob has its own.
 
-The smallest plan allows 22 connections. Two servers, a third one during a rollout, and `database.pool: 5` need
-(2 + 1) × (5 + 1) = 18. `fob doctor` checks this.
+Each server opens up to four connections besides its pool. Two servers, a third one during a rollout, and the chart's
+`database.pool: 5` need (2 + 1) × (5 + 4) = 27. The smallest plan allows 22: take a larger one, or set `pool: 3`, which needs
+21. `fob doctor` checks this.
 
 ## Secrets
 
@@ -106,7 +107,7 @@ Then store the bucket's credentials and make the first backup, as in [recovery.m
 - **Upgrade:** `helm upgrade` with the new `--version`. The job migrates the database first, while the old servers go on.
   New servers start before old ones stop, and an old one finishes its requests, so clients notice nothing.
 - **Config:** `helm upgrade` with the changed values restarts the servers one at a time.
-- **More servers:** raise `replicas`, and check `(replicas + 1) × (pool + 1)` against the plan. `fob doctor` does it too.
+- **More servers:** raise `replicas`, and check `(replicas + 1) × (pool + 4)` against the plan. `fob doctor` does it too.
 - **Root key:** put both files in `fob-root-key` and list the old one first in `rootKeys`, then follow
   [keys.md](keys.md#change-the-root-key).
 - **Check:** `kubectl exec deploy/fob -- fob doctor --config /etc/fob/config.yaml`.
